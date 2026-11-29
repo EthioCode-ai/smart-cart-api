@@ -655,11 +655,13 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         FROM products p
         LEFT JOIN store_prices sp_store
           ON sp_store.barcode = p.barcode AND sp_store.store_id = $2
-        SELECT price, regular_price, unit_price
+        LEFT JOIN LATERAL (
+          SELECT price, regular_price, unit_price
           FROM store_prices
           WHERE barcode = p.barcode AND store_id != $2
           ORDER BY updated_at DESC
           LIMIT 1
+        ) sp_any ON true
         WHERE (LOWER(p.name) LIKE $1
           OR LOWER(p.brand) LIKE $1
           OR LOWER(p.category) LIKE $1)
