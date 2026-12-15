@@ -1,1 +1,22 @@
 node_modules/
+
+# Environment / secrets
+# dotenv is a dependency and server.js calls require('dotenv').config(),
+# so a .env here holds the real DATABASE_URL and API keys. It must never
+# be committed.
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test output
+coverage/

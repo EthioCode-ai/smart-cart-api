@@ -22,6 +22,11 @@
 // Never prints the connection string.
 // ============================================================
 
+// Load .env the same way server.js does, so DATABASE_URL can live in a
+// gitignored .env instead of being pasted into a shell command (where it
+// would land in shell history).
+require('dotenv').config();
+
 const fs = require('fs');
 const path = require('path');
 const { Client } = require('pg');
@@ -47,11 +52,17 @@ async function main() {
   }
 
   const sql = fs.readFileSync(filePath, 'utf8');
-  const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL);
+
+  // SSL is on by default: Render's EXTERNAL database URL requires it.
+  // Render's INTERNAL URL (what you get inside Render Shell) and local
+  // databases may refuse it with "server does not support SSL" - in that
+  // case set DB_SSL=off.
+  const sslOff = process.env.DB_SSL === 'off'
+    || /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL);
 
   const client = new Client({
     connectionString: process.env.DATABASE_URL,
-    ssl: isLocal ? false : { rejectUnauthorized: false },
+    ssl: sslOff ? false : { rejectUnauthorized: false },
   });
 
   // The migration reports its verification results via RAISE NOTICE.
@@ -60,7 +71,7 @@ async function main() {
   });
 
   console.log(`Running ${path.basename(filePath)} (${sql.length} bytes)`);
-  console.log(`SSL: ${isLocal ? 'off (local)' : 'on'}`);
+  console.log(`SSL: ${sslOff ? 'off' : 'on'}`);
 
   try {
     await client.connect();
