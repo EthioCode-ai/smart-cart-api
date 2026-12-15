@@ -6,7 +6,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { query, successResponse, errorResponse } = require('../models/db');
+const { query, transaction, successResponse, errorResponse } = require('../models/db');
 const { 
   authenticate, 
   generateAccessToken, 
@@ -464,6 +464,126 @@ router.put('/push-token', authenticate, async (req, res) => {
   } catch (error) {
     console.error('Save push token error:', error);
     res.status(500).json({ error: 'Failed to save push token' });
+  }
+});
+
+// ── DELETE /api/auth/account ────────────────────────────────
+//
+// Permanent account deletion. Required by App Store Guideline 5.1.1(v)
+// for any app that supports account creation.
+//
+// POLICY: anonymize, don't destroy. Personal data is deleted;
+// crowdsourced contributions are reassigned to a reserved sentinel user
+// so the community price and aisle data other shoppers rely on survives,
+// no longer linked to a person.
+//
+// This is NOT a plain DELETE FROM users, for two reasons established by
+// auditing every FK referencing users(id) — see
+// src/db/migrations/2026_12_account_deletion.sql:
+//
+//   1. RELEASE_COLUMNS below reference users(id) with no ON DELETE clause
+//      (NO ACTION). Postgres refuses to delete a user referenced by any of
+//      them. They are all nullable, so they are set to NULL first.
+//
+//   2. REASSIGN_TABLES are NOT NULL ... ON DELETE CASCADE. Left alone, the
+//      delete would destroy the user's contributions. They are reassigned
+//      to the sentinel instead, which satisfies NOT NULL.
+//
+// Everything else is already correct by schema: 14 personal tables CASCADE
+// away with the user, and scan_metrics.user_id, fraud_signals.user_id and
+// market_prices_pending.scanned_by are ON DELETE SET NULL.
+//
+// The migration must have been run first — it creates the sentinel. If it
+// has not, step 2 fails the FK check, the transaction rolls back, and
+// nothing is deleted.
+
+const DELETED_USER_ID = '00000000-0000-0000-0000-0000000000de';
+
+// Nullable columns that reference users(id) with NO ACTION; these block the
+// delete until released. Hardcoded identifiers, never user input.
+const RELEASE_COLUMNS = [
+  ['store_entrances',      'created_by'],
+  ['store_aisles',         'created_by'],
+  ['aisle_departments',    'created_by'],
+  ['aisle_products',       'created_by'],
+  ['layout_contributions', 'reviewed_by'],
+  ['list_items',           'added_by'],
+  ['recipes',              'created_by'],
+];
+
+// Crowdsourced contribution tables whose rows outlive the contributor.
+const REASSIGN_TABLES = ['layout_contributions', 'store_contributions'];
+
+router.delete('/account', authenticate, async (req, res) => {
+  const userId = req.user.id;
+
+  if (userId === DELETED_USER_ID) {
+    return errorResponse(res, 403, 'This account cannot be deleted');
+  }
+
+  try {
+    const anonymized = await transaction(async (client) => {
+      // 1. Release the blocking references.
+      for (const [table, column] of RELEASE_COLUMNS) {
+        await client.query(
+          `UPDATE ${table} SET ${column} = NULL WHERE ${column} = $1`,
+          [userId]
+        );
+      }
+
+      // 2. Hand contributions to the sentinel so they survive the delete.
+      const counts = {};
+      for (const table of REASSIGN_TABLES) {
+        const result = await client.query(
+          `UPDATE ${table} SET user_id = $2 WHERE user_id = $1`,
+          [userId, DELETED_USER_ID]
+        );
+        counts[table] = result.rowCount;
+      }
+
+      // 3. Delete the user. Personal tables cascade; price attribution
+      //    columns are set to NULL by their own FK rules.
+      const deleted = await client.query(
+        'DELETE FROM users WHERE id = $1 RETURNING id',
+        [userId]
+      );
+
+      if (deleted.rowCount === 0) {
+        const err = new Error('User not found');
+        err.notFound = true;
+        throw err;
+      }
+
+      return counts;
+    });
+
+    console.log('Account deleted:', { userId, anonymized });
+
+    successResponse(res, {
+      deleted: true,
+      message: 'Your account and personal data have been permanently deleted.',
+      contributionsAnonymized: anonymized,
+    });
+  } catch (error) {
+    if (error.notFound) {
+      return errorResponse(res, 404, 'User not found');
+    }
+
+    console.error('Account deletion error:', error);
+
+    // 23503 = foreign key violation: a reference we do not handle yet.
+    // 23502 = not-null violation. Either means the schema has drifted from
+    // the audited map; the migration's verification step names the column.
+    if (error.code === '23503' || error.code === '23502') {
+      return errorResponse(
+        res,
+        500,
+        'Account could not be deleted because of a database constraint. No data was changed. Please contact support.',
+        `${error.code}: ${error.message}`
+      );
+    }
+
+    errorResponse(res, 500, 'Failed to delete account');
   }
 });
 
