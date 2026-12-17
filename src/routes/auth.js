@@ -509,6 +509,14 @@ const RELEASE_COLUMNS = [
   ['layout_contributions', 'reviewed_by'],
   ['list_items',           'added_by'],
   ['recipes',              'created_by'],
+  ['store_prices',         'scanned_by'],
+];
+
+// Tables whose rows must be DELETED rather than nulled, because the column
+// referencing users(id) is NOT NULL. family_links joins two people; with one
+// of them gone the row has no meaning, so it goes.
+const DELETE_WHERE_USER = [
+  ['family_links', ['inviter_id', 'invitee_id']],
 ];
 
 // Crowdsourced contribution tables whose rows outlive the contributor.
@@ -529,6 +537,15 @@ router.delete('/account', authenticate, async (req, res) => {
           `UPDATE ${table} SET ${column} = NULL WHERE ${column} = $1`,
           [userId]
         );
+      }
+
+      // 1b. Delete rows whose reference to this user is NOT NULL and so
+      //     cannot be released. These are relationships, not contributions.
+      for (const [table, cols] of DELETE_WHERE_USER) {
+        const where = cols.map((c, i) => `${c} = $${i + 1}`).join(' OR ');
+        await client.query(
+          `DELETE FROM ${table} WHERE ${where}`,
+          cols.map(() => userId));
       }
 
       // 2. Hand contributions to the sentinel so they survive the delete.

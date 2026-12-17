@@ -92,6 +92,10 @@ function call() {
 }
 
 // The seven nullable columns that reference users(id) with NO ACTION.
+// All ten blocking FKs confirmed against the LIVE database, not the
+// migration files - the two disagree. store_prices.scanned_by and both
+// family_links columns exist only in production, and the self-verifying
+// migration is what caught them.
 const RELEASE_COLUMNS = [
   ['store_entrances', 'created_by'],
   ['store_aisles', 'created_by'],
@@ -100,6 +104,7 @@ const RELEASE_COLUMNS = [
   ['layout_contributions', 'reviewed_by'],
   ['list_items', 'added_by'],
   ['recipes', 'created_by'],
+  ['store_prices', 'scanned_by'],
 ];
 
 const REASSIGN_TABLES = ['layout_contributions', 'store_contributions'];
@@ -163,6 +168,29 @@ describe('DELETE /api/auth/account', () => {
   test('the user delete is the final statement', async () => {
     await call();
     expect(indexOfDelete()).toBe(mockRecorded.length - 1);
+  });
+
+  // family_links.inviter_id / invitee_id are NOT NULL, so they cannot be
+  // released - the row has to go. A link to someone who no longer exists
+  // is not a link. Must happen before the user delete or it hits 23503.
+  test('deletes family_links rather than trying to null them', async () => {
+    await call();
+    const at = mockRecorded.findIndex((r) => /^DELETE FROM family_links/i.test(r.sql));
+    expect(`family_links deleted at index ${at}`)
+      .not.toBe('family_links deleted at index -1');
+    expect(at).toBeLessThan(indexOfDelete());
+    // both sides of the relationship, and scoped to this user only
+    expect(mockRecorded[at].sql).toMatch(/inviter_id = \$1/);
+    expect(mockRecorded[at].sql).toMatch(/invitee_id = \$2/);
+    expect(mockRecorded[at].params).toEqual(['user-under-test', 'user-under-test']);
+  });
+
+  // The NOT NULL columns must never be sent an UPDATE ... = NULL, which
+  // would fail with 23502 and roll the whole deletion back.
+  test('never attempts to null a NOT NULL reference', async () => {
+    await call();
+    const bad = mockRecorded.filter((r) => /UPDATE family_links/i.test(r.sql));
+    expect(bad).toEqual([]);
   });
 
   test('never reassigns contributions to NULL', async () => {

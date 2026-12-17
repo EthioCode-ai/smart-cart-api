@@ -59,13 +59,20 @@ DECLARE
 BEGIN
   WITH handled(table_name, column_name) AS (
     VALUES
+      -- nullable: the endpoint sets these to NULL before deleting
       ('store_entrances',      'created_by'),
       ('store_aisles',         'created_by'),
       ('aisle_departments',    'created_by'),
       ('aisle_products',       'created_by'),
       ('layout_contributions', 'reviewed_by'),
       ('list_items',           'added_by'),
-      ('recipes',              'created_by')
+      ('recipes',              'created_by'),
+      ('store_prices',         'scanned_by'),
+      -- NOT NULL on both sides: a link needs two people, so when one
+      -- leaves the row is DELETED rather than nulled. Handled separately
+      -- in the endpoint; listed here so the audit knows it is covered.
+      ('family_links',         'inviter_id'),
+      ('family_links',         'invitee_id')
   ),
   blocking AS (
     SELECT
@@ -115,18 +122,21 @@ END $$;
 --     and can never be registered by a real person
 --   * password_hash is deliberately not a valid bcrypt hash, so
 --     bcrypt.compare can never return true for it
---   * is_active is FALSE
+--
+-- NOTE: migration 001_users.sql declares an is_active column, but the live
+-- users table has no such column - the schema files and production have
+-- drifted. The sentinel relies on the reserved .invalid address and the
+-- unusable password hash instead, which do not depend on it.
 --
 -- It will not appear on leaderboards: user_points rows are CASCADE-deleted
 -- with each departing user, so the sentinel accumulates no points.
 
-INSERT INTO users (id, email, password_hash, name, is_active)
+INSERT INTO users (id, email, password_hash, name)
 VALUES (
   '00000000-0000-0000-0000-0000000000de',
   'deleted@smartcart.invalid',
   'ACCOUNT_DELETED_NO_LOGIN',
-  'Deleted User',
-  FALSE
+  'Deleted User'
 )
 ON CONFLICT (id) DO NOTHING;
 
@@ -148,9 +158,9 @@ COMMIT;
 -- POST-RUN CHECKS (optional, run by hand)
 -- ============================================================
 -- -- 1. Sentinel exists and cannot log in
--- SELECT id, email, name, is_active FROM users
+-- SELECT id, email, name FROM users
 --  WHERE id = '00000000-0000-0000-0000-0000000000de';
--- -- expect: deleted@smartcart.invalid | Deleted User | f
+-- -- expect: deleted@smartcart.invalid | Deleted User
 --
 -- -- 2. Full FK map referencing users, for the record
 -- SELECT tc.table_name, kcu.column_name, rc.delete_rule
