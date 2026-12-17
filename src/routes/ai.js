@@ -766,6 +766,7 @@ Important rules:
             `SELECT p.barcode, p.name, p.brand, p.price, p.image_url
              FROM products p
              WHERE LOWER(p.name) LIKE $1
+               AND p.is_age_restricted = FALSE
              ORDER BY p.price DESC
              LIMIT 1`,
             [`%${itemName.toLowerCase()}%`]
@@ -960,8 +961,9 @@ router.post('/price-items', async (req, res) => {
           // Search products table for a name match
           const match = await query(
             `SELECT barcode, name, price, ingredients, allergens, dietary_tags FROM products 
-             WHERE barcode IS NOT NULL 
+             WHERE barcode IS NOT NULL
                AND LOWER(name) LIKE $1
+               AND is_age_restricted = FALSE
              ORDER BY updated_at DESC LIMIT 1`,
             [`%${item.name.toLowerCase()}%`]
           );

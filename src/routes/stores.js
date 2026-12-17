@@ -490,6 +490,7 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
        FROM store_prices sp
        JOIN products p ON p.barcode = sp.barcode
        WHERE sp.store_id = $1
+         AND p.is_age_restricted = FALSE
          AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
          AND ($5::text IS NULL OR LOWER(p.department)  = LOWER($5))
          AND ($6::text IS NULL OR LOWER(p.category)    = LOWER($6))
@@ -575,6 +576,7 @@ router.get('/:id/product-facets', optionalAuth, async (req, res) => {
        FROM store_prices sp
        JOIN products p ON p.barcode = sp.barcode
        WHERE sp.store_id = $1
+         AND p.is_age_restricted = FALSE
          AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
        GROUP BY 1,2,3
        ORDER BY 1,2,3`,

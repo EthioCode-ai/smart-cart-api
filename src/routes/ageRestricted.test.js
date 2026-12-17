@@ -1,0 +1,153 @@
+// src/routes/ageRestricted.test.js
+// ============================================================
+// Alcohol lives in the catalogue so the moat can keep tracking its price,
+// and is kept out of the app by products.is_age_restricted. That only works
+// if EVERY user-facing read path filters on it - one missed query and wine
+// reappears in search or in Browse Items.
+//
+// These tests assert the filter is present in the SQL each endpoint issues.
+// They are deliberately structural: a behavioural test against a mocked
+// database would pass whether or not the predicate was in the query, because
+// the mock returns whatever rows it is handed.
+//
+// Background workers are asserted NOT to filter: categorisation, vision
+// intel and allergen enrichment must still process these rows.
+// ============================================================
+
+jest.mock('../models/db', () => ({
+  query: jest.fn().mockResolvedValue({ rows: [] }),
+  successResponse: (res, data, status = 200) => res.status(status).json(data),
+  errorResponse: (res, status, message) => res.status(status).json({ error: message }),
+  pool: { connect: jest.fn(), end: jest.fn() },
+  transaction: jest.fn(),
+}));
+jest.mock('../middleware/auth', () => ({
+  authenticate: (req, _res, next) => { req.user = { id: 'user-1' }; next(); },
+  optionalAuth: (req, _res, next) => { next(); },
+}));
+jest.mock('../services/marketPriceWriter', () => ({ writeMarketPrice: jest.fn() }));
+jest.mock('../utils/priceValidator', () => ({ validatePriceWrite: jest.fn(() => ({ ok: true })) }));
+jest.mock('../services/pointsService', () => ({ awardPoints: jest.fn(), POINT_VALUES: {} }));
+jest.mock('../services/fraudDetector', () => ({ analyzeAndLog: jest.fn() }));
+jest.mock('../services/visionIntel', () => ({
+  extractSearchIntel: jest.fn(() => ({})), scoreProductForSearch: jest.fn(() => 1), HARD_EXCLUDE: [],
+}));
+jest.mock('cloudinary', () => ({ v2: { config: jest.fn(), uploader: { upload: jest.fn() } } }));
+
+const fs = require('fs');
+const path = require('path');
+
+const SRC = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+
+// Pull the SQL template literals out of a source file.
+function sqlBlocks(source) {
+  const blocks = [];
+  const re = /`([^`]*(?:SELECT|select)[^`]*)`/g;
+  let m;
+  while ((m = re.exec(source)) !== null) blocks.push(m[1]);
+  // single-quoted one-liners too
+  const re2 = /'(SELECT [^']*)'/g;
+  while ((m = re2.exec(source)) !== null) blocks.push(m[1]);
+  return blocks;
+}
+
+const GUARD = /is_age_restricted\s*=\s*FALSE/i;
+
+describe('every user-facing query that reads products filters age-restricted rows', () => {
+  const CASES = [
+    ['routes/stores.js', 'FROM store_prices sp', 2,
+      'Browse Items and the facets both join products'],
+    ['routes/products.js', 'FROM products', 7,
+      'by-barcode, lookup, three brand-options variants, the vision fuzzy match and detail'],
+    ['routes/ai.js', 'FROM products', 2,
+      'generate-list and price-items both name-match against products'],
+    ['services/recommendationService.js', 'FROM products p', 3,
+      'exact, fuzzy and unit-price reference lookups'],
+  ];
+
+  test.each(CASES)('%s has %s guards', (file, _needle, expected) => {
+    const guards = (read(file).match(/is_age_restricted\s*=\s*FALSE/gi) || []).length;
+    expect(guards).toBe(expected);
+  });
+
+  test.each(CASES)('%s: no products SELECT is left unguarded', (file) => {
+    const unguarded = sqlBlocks(read(file))
+      .filter((sql) => /FROM\s+products/i.test(sql))
+      .filter((sql) => !GUARD.test(sql));
+    expect(unguarded).toEqual([]);
+  });
+});
+
+describe('background workers deliberately do NOT filter', () => {
+  // These enrich the catalogue. Skipping age-restricted rows would leave
+  // alcohol permanently un-categorised and un-fingerprinted, which is worse:
+  // the data would rot instead of being quietly maintained.
+  const WORKERS = [
+    'services/categorizationWorker.js',
+    'services/visionIntelWorker.js',
+    'services/allergenOverrideService.js',
+  ];
+  test.each(WORKERS)('%s does not filter on is_age_restricted', (file) => {
+    expect(read(file)).not.toMatch(/is_age_restricted/);
+  });
+});
+
+describe('the endpoints still work with the guard in place', () => {
+  const express = require('express');
+  const http = require('http');
+  const { query } = require('../models/db');
+
+  function call(router, mount, pathname) {
+    const app = express();
+    app.use(express.json());
+    app.use(mount, router);
+    return new Promise((resolve, reject) => {
+      const server = app.listen(0, () => {
+        const { port } = server.address();
+        const req = http.request({ host: '127.0.0.1', port, path: pathname, method: 'GET' }, (res) => {
+          let b = '';
+          res.on('data', (c) => (b += c));
+          res.on('end', () => { server.close(); resolve({ status: res.statusCode, body: JSON.parse(b || '{}') }); });
+        });
+        req.on('error', (e) => { server.close(); reject(e); });
+        req.end();
+      });
+    });
+  }
+
+  beforeEach(() => {
+    query.mockReset();
+    query.mockResolvedValue({ rows: [] });
+  });
+
+  test('a restricted product is a 404 from the detail endpoint, not a leak', async () => {
+    // The query returns no rows because the guard excluded it.
+    query.mockResolvedValueOnce({ rows: [] });
+    const router = require('./products');
+    const { status, body } = await call(router, '/api/products', '/api/products/112212121111/detail');
+    expect(status).toBe(404);
+    expect(body.error).toBe('Product not found');
+    expect(query.mock.calls[0][0]).toMatch(GUARD);
+  });
+
+  test('the store products query carries the guard', async () => {
+    const router = require('./stores');
+    query
+      .mockResolvedValueOnce({ rows: [{ id: 's1', name: 'Walmart' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await call(router, '/api/stores', '/api/stores/s1/products');
+    const productSql = query.mock.calls.find((c) => /FROM store_prices/i.test(c[0]));
+    expect(productSql[0]).toMatch(GUARD);
+  });
+
+  test('the facets query carries the guard', async () => {
+    const router = require('./stores');
+    query
+      .mockResolvedValueOnce({ rows: [{ id: 's1', name: 'Walmart' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await call(router, '/api/stores', '/api/stores/s1/product-facets');
+    const facetSql = query.mock.calls.find((c) => /COALESCE\(p\.department/i.test(c[0]));
+    expect(facetSql[0]).toMatch(GUARD);
+  });
+});

@@ -231,6 +231,7 @@ async function matchItemAtStore({ item, storeId, referenceUnitPrice = null }) {
          JOIN store_prices sp
            ON sp.barcode = p.barcode AND sp.store_id = $1
         WHERE LOWER(p.name) = $2
+          AND p.is_age_restricted = FALSE
           AND sp.price > 0
           AND sp.updated_at > NOW() - INTERVAL '${STALENESS_DAYS} days'
         ORDER BY sp.confidence DESC NULLS LAST, sp.updated_at DESC
@@ -294,6 +295,7 @@ async function matchItemAtStore({ item, storeId, referenceUnitPrice = null }) {
        LEFT JOIN market_prices mp
          ON mp.barcode = p.barcode
       WHERE similarity(LOWER(p.name), $2) > $3
+        AND p.is_age_restricted = FALSE
         AND sp.price > 0
         AND sp.updated_at > NOW() - INTERVAL '${STALENESS_DAYS} days'
       ORDER BY sim DESC, sp.confidence DESC NULLS LAST
@@ -361,6 +363,7 @@ async function _buildReferenceUnitPrices(items) {
        FROM products p
        JOIN store_prices sp ON sp.barcode = p.barcode
       WHERE LOWER(p.name) = ANY($1)
+        AND p.is_age_restricted = FALSE
         AND sp.unit_price IS NOT NULL
         AND sp.unit_price > 0
         AND sp.updated_at > NOW() - INTERVAL '${STALENESS_DAYS} days'

@@ -98,7 +98,8 @@ router.get('/by-barcode', optionalAuth, async (req, res) => {
         WHERE sp.barcode = p.barcode
         ) as store_prices
        FROM products p
-       WHERE p.barcode = $1`,
+       WHERE p.barcode = $1
+         AND p.is_age_restricted = FALSE`,
       [barcode]
     );
     if (result.rows.length === 0) {
@@ -289,7 +290,7 @@ router.post('/lookup', optionalAuth, async (req, res) => {
 
     // Check local cache first, supplement with store-specific crowdsourced prices
     const cached = await query(
-      'SELECT * FROM products WHERE barcode = $1',
+      'SELECT * FROM products WHERE barcode = $1 AND is_age_restricted = FALSE',
       [cleanBarcode]
     );
 
@@ -675,6 +676,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         WHERE (LOWER(p.name) LIKE $1
           OR LOWER(p.brand) LIKE $1
           OR LOWER(p.category) LIKE $1)
+          AND p.is_age_restricted = FALSE
           ${catClause.replace('$CAT_IDX', `$${catParamIdx}`)}
         ORDER BY p.id, sp_store.price NULLS LAST
         LIMIT $3
@@ -704,6 +706,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         WHERE (LOWER(p.name) LIKE $1
           OR LOWER(p.brand) LIKE $1
           OR LOWER(p.category) LIKE $1)
+          AND p.is_age_restricted = FALSE
           ${catClause.replace('$CAT_IDX', `$${catParamIdx}`)}
         ORDER BY p.id
         LIMIT $2
@@ -735,6 +738,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
              'product' as price_source
            FROM products p
            WHERE (${wordConditions})
+             AND p.is_age_restricted = FALSE
              ${catWordClause}
            LIMIT 20`,
           wordParams
@@ -1150,6 +1154,7 @@ router.post('/ocr-vision', authenticate, async (req, res) => {
             `SELECT name, brand, category, similarity(LOWER(name), LOWER($1)) AS sim
              FROM products
              WHERE similarity(LOWER(name), LOWER($1)) > 0.25
+               AND is_age_restricted = FALSE
              ORDER BY sim DESC
              LIMIT 1`,
             [finalName]
@@ -1229,7 +1234,8 @@ router.get('/:barcode/detail', optionalAuth, async (req, res) => {
               nutrition, ingredients, allergens, dietary_tags, product_intel,
               created_at, updated_at
          FROM products
-        WHERE barcode = $1`,
+        WHERE barcode = $1
+          AND is_age_restricted = FALSE`,
       [barcode]
     );
     if (productResult.rows.length === 0) {
