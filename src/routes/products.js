@@ -14,6 +14,7 @@ const {
   scoreProductForSearch,
   HARD_EXCLUDE,
 } = require('../services/visionIntel');
+const { normalizeNutrition } = require('../utils/nutritionPanel');
 const router = express.Router();
 
 // ── Cloudinary Setup ─────────────────────────────────────────
@@ -1179,6 +1180,181 @@ router.post('/ocr-vision', authenticate, async (req, res) => {
   } catch (err) {
     console.error('GPT Vision OCR error:', err.message);
     res.status(500).json({ error: 'Vision OCR failed' });
+  }
+});
+
+// ── GET /api/products/:barcode/detail ───────────────────────
+// Everything the Product Detail screen needs in one round trip:
+// identity, the four-level taxonomy, the price in its real unit, the
+// store-specific listing facts, and a normalised nutrition panel.
+//
+// Images: only assets that carry a hosted `url` are returned. The import
+// bundle notes are explicit that label shots stay private for extraction
+// and that extra gallery photos are "historical catalog matches by item
+// ID" - unverified for the current product. So the gallery is built from
+// published display assets only, and nutrition is served as the extracted
+// structured panel rather than as a photo of a label.
+//
+// `?storeId=` scopes price/aisle/listing facts to one store. Without it
+// the catalogue price is returned and `listing` is the most recent
+// observation anywhere.
+router.get('/:barcode/detail', optionalAuth, async (req, res) => {
+  const { barcode } = req.params;
+  const storeId = typeof req.query.storeId === 'string' && req.query.storeId.trim()
+    ? req.query.storeId.trim()
+    : null;
+
+  try {
+    const productResult = await query(
+      `SELECT barcode, name, brand, category, department, subcategory, product_type,
+              image_url, price, unit_price, unit_price_uom, taxonomy_source,
+              nutrition, ingredients, allergens, dietary_tags, product_intel,
+              created_at, updated_at
+         FROM products
+        WHERE barcode = $1`,
+      [barcode]
+    );
+    if (productResult.rows.length === 0) {
+      return errorResponse(res, 404, 'Product not found');
+    }
+    const p = productResult.rows[0];
+
+    // ── Store-scoped price, aisle and freshness ──
+    let storePrice = null;
+    if (storeId) {
+      const spResult = await query(
+        `SELECT sp.price, sp.regular_price, sp.unit_price, sp.unit_price_uom,
+                sp.price_uom, sp.is_weight_based, sp.aisle_number,
+                sp.source, sp.updated_at,
+                s.name AS store_name
+           FROM store_prices sp
+           JOIN stores s ON s.id = sp.store_id
+          WHERE sp.store_id = $1 AND sp.barcode = $2`,
+        [storeId, barcode]
+      );
+      if (spResult.rows.length > 0) {
+        const sp = spResult.rows[0];
+        storePrice = {
+          storeId,
+          storeName: sp.store_name,
+          price: sp.price !== null ? parseFloat(sp.price) : null,
+          regularPrice: sp.regular_price !== null ? parseFloat(sp.regular_price) : null,
+          unitPrice: sp.unit_price !== null ? parseFloat(sp.unit_price) : null,
+          unitPriceUom: sp.unit_price_uom || null,
+          priceUom: sp.price_uom || null,
+          isWeightBased: sp.is_weight_based === true,
+          aisleNumber: sp.aisle_number,
+          source: sp.source,
+          lastScannedAt: sp.updated_at,
+        };
+      }
+    }
+
+    // ── Retailer listing facts (rating, stock, SNAP, pack size...) ──
+    // product_listings is a newer table; a database that has not run the
+    // migration yet must still serve the rest of the payload.
+    let listing = null;
+    try {
+      const params = storeId ? [barcode, storeId] : [barcode];
+      const listingResult = await query(
+        `SELECT observed_date, price_usd, price_uom, is_weight_based,
+                estimated_price_usd, estimated_weight_lb,
+                unit_price_value, unit_price_uom,
+                previous_price_usd, regular_price_usd,
+                aisle, inventory_status, rating, review_count,
+                snap_eligible, pack_count, variation, description,
+                product_url, source
+           FROM product_listings
+          WHERE barcode = $1
+            ${storeId ? 'AND store_id = $2' : ''}
+          ORDER BY observed_date DESC NULLS LAST
+          LIMIT 1`,
+        params
+      );
+      if (listingResult.rows.length > 0) {
+        const l = listingResult.rows[0];
+        listing = {
+          observedDate: l.observed_date,
+          priceUsd: l.price_usd !== null ? parseFloat(l.price_usd) : null,
+          priceUom: l.price_uom || null,
+          isWeightBased: l.is_weight_based === true,
+          estimatedPriceUsd: l.estimated_price_usd !== null ? parseFloat(l.estimated_price_usd) : null,
+          estimatedWeightLb: l.estimated_weight_lb !== null ? parseFloat(l.estimated_weight_lb) : null,
+          unitPrice: l.unit_price_value !== null ? parseFloat(l.unit_price_value) : null,
+          unitPriceUom: l.unit_price_uom || null,
+          previousPriceUsd: l.previous_price_usd !== null ? parseFloat(l.previous_price_usd) : null,
+          regularPriceUsd: l.regular_price_usd !== null ? parseFloat(l.regular_price_usd) : null,
+          aisle: l.aisle || null,
+          inventoryStatus: l.inventory_status || null,
+          rating: l.rating !== null ? parseFloat(l.rating) : null,
+          reviewCount: l.review_count !== null ? parseInt(l.review_count, 10) : null,
+          snapEligible: l.snap_eligible === true,
+          packCount: l.pack_count !== null ? parseInt(l.pack_count, 10) : null,
+          variation: l.variation || null,
+          description: l.description || null,
+          source: l.source || null,
+        };
+      }
+    } catch (listingErr) {
+      if (listingErr.code !== '42P01' && listingErr.code !== '42703') throw listingErr;
+    }
+
+    // ── Published display imagery only (see note above) ──
+    let images = [];
+    try {
+      const imageResult = await query(
+        `SELECT url, position, width, height
+           FROM product_images
+          WHERE barcode = $1
+            AND url IS NOT NULL
+            AND is_nutrition_label = FALSE
+            AND is_ingredient_label = FALSE
+          ORDER BY position ASC`,
+        [barcode]
+      );
+      images = imageResult.rows.map((r) => ({
+        url: r.url,
+        position: r.position,
+        width: r.width,
+        height: r.height,
+      }));
+    } catch (imgErr) {
+      if (imgErr.code !== '42P01' && imgErr.code !== '42703') throw imgErr;
+    }
+    // products.image_url is the canonical display asset; make sure it leads
+    // even if product_images has not been populated for this barcode.
+    if (p.image_url && !images.some((i) => i.url === p.image_url)) {
+      images.unshift({ url: p.image_url, position: 0, width: null, height: null });
+    }
+
+    const nutrition = normalizeNutrition(p.nutrition, p.ingredients);
+
+    successResponse(res, {
+      product: {
+        barcode: p.barcode,
+        name: p.name,
+        brand: p.brand || null,
+        department: p.department || null,
+        category: p.category || null,
+        subcategory: p.subcategory || null,
+        productType: p.product_type || (p.product_intel && p.product_intel.product_type) || null,
+        taxonomySource: p.taxonomy_source || null,
+        imageUrl: p.image_url || null,
+        catalogPrice: p.price !== null ? parseFloat(p.price) : null,
+        unitPrice: p.unit_price !== null ? parseFloat(p.unit_price) : null,
+        unitPriceUom: p.unit_price_uom || null,
+        allergens: p.allergens || [],
+        dietaryTags: p.dietary_tags || [],
+        updatedAt: p.updated_at,
+      },
+      storePrice,
+      listing,
+      images,
+      nutrition,
+    });
+  } catch (error) {
+    console.error('Product detail error:', error);
+    errorResponse(res, 500, 'Failed to load product detail');
   }
 });
 
