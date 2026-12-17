@@ -10,7 +10,10 @@ const pool = new Pool({
   ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
   max: 20,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
+  // 2s is right for the API, which runs in the same region as the database.
+  // It is too tight for maintenance scripts run from a laptop, where the TLS
+  // handshake to Ohio alone can exceed it, so those raise it via the env var.
+  connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 2000,
 });
 
 pool.on('error', (err) => {
