@@ -442,10 +442,29 @@ router.get('/:id/contributions', async (req, res) => {
 // so the client gets pagination metadata without a second roundtrip.
 router.get('/:id/products', optionalAuth, async (req, res) => {
   try {
-    const { q, limit, offset } = req.query;
+    const { q, limit, offset, department, category, subcategory, productType, sort } = req.query;
     const lim = Math.min(parseInt(limit, 10) || 50, 200);
     const off = Math.max(parseInt(offset, 10) || 0, 0);
     const search = q && q.trim().length > 0 ? q.trim() : null;
+
+    // Taxonomy filters. Each is an exact, case-insensitive match - these
+    // values come from the facets endpoint, not free text, so a LIKE would
+    // only invite "Cheese" to also match "Cheesecake Pastries".
+    const clean = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const dept = clean(department);
+    const cat = clean(category);
+    const sub = clean(subcategory);
+    const ptype = clean(productType);
+
+    // Shopping an actual store means walking it in aisle order, so that is
+    // offered alongside the default most-recently-seen ordering.
+    const ORDERINGS = {
+      recent: 'sp.updated_at DESC',
+      name:   'p.name ASC',
+      price:  'sp.price ASC NULLS LAST',
+      aisle:  'sp.aisle_number ASC NULLS LAST, p.name ASC',
+    };
+    const orderBy = ORDERINGS[clean(sort)] || ORDERINGS.recent;
 
     const storeResult = await query(
       'SELECT id, name FROM stores WHERE id = $1',
@@ -458,16 +477,22 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
     const productsResult = await query(
       `SELECT
          p.barcode, p.name, p.brand, p.category, p.image_url,
-         sp.price, sp.regular_price, sp.unit_price,
+         p.department, p.subcategory, p.product_type,
+         sp.price, sp.regular_price, sp.unit_price, sp.unit_price_uom,
+         sp.price_uom, sp.is_weight_based,
          sp.aisle_number, sp.source, sp.updated_at AS last_scanned_at,
          COUNT(*) OVER() AS total_count
        FROM store_prices sp
        JOIN products p ON p.barcode = sp.barcode
        WHERE sp.store_id = $1
          AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
-       ORDER BY sp.updated_at DESC
+         AND ($5::text IS NULL OR LOWER(p.department)  = LOWER($5))
+         AND ($6::text IS NULL OR LOWER(p.category)    = LOWER($6))
+         AND ($7::text IS NULL OR LOWER(p.subcategory) = LOWER($7))
+         AND ($8::text IS NULL OR LOWER(p.product_type)= LOWER($8))
+       ORDER BY ${orderBy}
        LIMIT $3 OFFSET $4`,
-      [req.params.id, search, lim, off]
+      [req.params.id, search, lim, off, dept, cat, sub, ptype]
     );
 
     const rows = productsResult.rows;
@@ -477,10 +502,18 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
       name: row.name,
       brand: row.brand,
       category: row.category,
+      department: row.department,
+      subcategory: row.subcategory,
+      productType: row.product_type,
       imageUrl: row.image_url,
       price: row.price !== null ? parseFloat(row.price) : null,
       regularPrice: row.regular_price !== null ? parseFloat(row.regular_price) : null,
       unitPrice: row.unit_price !== null ? parseFloat(row.unit_price) : null,
+      // a unit price is meaningless without its unit; always paired
+      unitPriceUom: row.unit_price_uom || null,
+      priceUom: row.price_uom || null,
+      // true when the price above IS the per-unit rate, not a package price
+      isWeightBased: row.is_weight_based === true,
       aisleNumber: row.aisle_number,
       source: row.source,
       lastScannedAt: row.last_scanned_at,
@@ -492,6 +525,7 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
       total,
       limit: lim,
       offset: off,
+      appliedFilters: { q: search, department: dept, category: cat, subcategory: sub, productType: ptype, sort: clean(sort) || 'recent' },
     });
   } catch (error) {
     // 42P01 = relation does not exist (store_prices/products missing).
@@ -503,6 +537,68 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
     }
     console.error('Get store products error:', error);
     errorResponse(res, 500, 'Failed to fetch store products');
+  }
+});
+
+// ── GET /api/stores/:id/product-facets ──────────────────────
+// The taxonomy actually present AT THIS STORE, with counts, nested
+// department -> category -> subcategory. Drives the filter pickers so they
+// only ever offer values that will return results - an empty filter is a
+// dead end the user has to back out of.
+//
+// Counts respect ?q= so the facets narrow with the search, the way a real
+// faceted search behaves.
+router.get('/:id/product-facets', optionalAuth, async (req, res) => {
+  try {
+    const { q } = req.query;
+    const search = q && q.trim().length > 0 ? q.trim() : null;
+
+    const { rows } = await query(
+      `SELECT
+         COALESCE(p.department, '(none)')  AS department,
+         COALESCE(p.category, '(none)')    AS category,
+         COALESCE(p.subcategory, '(none)') AS subcategory,
+         COUNT(*)::int                     AS n
+       FROM store_prices sp
+       JOIN products p ON p.barcode = sp.barcode
+       WHERE sp.store_id = $1
+         AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
+       GROUP BY 1,2,3
+       ORDER BY 1,2,3`,
+      [req.params.id, search]
+    );
+
+    // fold the flat grouping into the nested shape the UI wants
+    const byDept = new Map();
+    let total = 0;
+    for (const r of rows) {
+      total += r.n;
+      if (!byDept.has(r.department)) byDept.set(r.department, { name: r.department, count: 0, categories: new Map() });
+      const d = byDept.get(r.department);
+      d.count += r.n;
+      if (!d.categories.has(r.category)) d.categories.set(r.category, { name: r.category, count: 0, subcategories: [] });
+      const c = d.categories.get(r.category);
+      c.count += r.n;
+      c.subcategories.push({ name: r.subcategory, count: r.n });
+    }
+
+    const departments = [...byDept.values()]
+      .map((d) => ({
+        name: d.name,
+        count: d.count,
+        categories: [...d.categories.values()].sort((a, b) => b.count - a.count),
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    successResponse(res, { departments, total });
+  } catch (error) {
+    // same graceful degrade as the products listing: an uninitialised
+    // moat table should produce an empty filter set, not a 500.
+    if (error.code === '42P01' || error.code === '42703') {
+      return successResponse(res, { departments: [], total: 0 });
+    }
+    console.error('Get store product facets error:', error);
+    errorResponse(res, 500, 'Failed to fetch product facets');
   }
 });
 

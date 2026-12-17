@@ -68,13 +68,17 @@ describe('GET /api/stores/:id/products', () => {
       .mockResolvedValueOnce({ rows: [{ id: STORE_ID, name: 'Walmart Supercenter' }] })
       .mockResolvedValueOnce({
         rows: [
-          { barcode: '012345', name: 'Whole Milk', brand: 'Great Value', category: 'Dairy',
+          { barcode: '012345', name: 'Whole Milk', brand: 'Great Value', category: 'Milk & Cream',
+            department: 'Dairy', subcategory: 'Milk', product_type: 'Milk',
             image_url: 'https://cdn/milk.jpg', price: '3.99', regular_price: '4.49',
-            unit_price: '0.50', aisle_number: '12', source: 'barcode',
+            unit_price: '0.50', unit_price_uom: 'fl oz', price_uom: 'package',
+            is_weight_based: false, aisle_number: '12', source: 'barcode',
             last_scanned_at: '2026-05-30T10:23:00Z', total_count: '2' },
-          { barcode: '067890', name: 'Bread', brand: null, category: 'Bakery',
+          { barcode: '067890', name: 'Bread', brand: null, category: 'Bread',
+            department: 'Bakery & Bread', subcategory: 'Wheat Bread', product_type: 'Wheat Bread',
             image_url: null, price: '2.49', regular_price: null,
-            unit_price: null, aisle_number: '8', source: 'gpt_vision',
+            unit_price: null, unit_price_uom: null, price_uom: null,
+            is_weight_based: null, aisle_number: '8', source: 'gpt_vision',
             last_scanned_at: '2026-05-28T14:11:00Z', total_count: '2' },
         ],
       });
@@ -83,12 +87,20 @@ describe('GET /api/stores/:id/products', () => {
     expect(status).toBe(200);
     expect(body.store).toEqual({ id: STORE_ID, name: 'Walmart Supercenter' });
     expect(body.products).toHaveLength(2);
+    // Contract now carries the taxonomy and the unit a price is measured
+    // in. unitPrice without unitPriceUom was unrenderable - the client was
+    // hardcoding "/lb" onto values that were mostly per oz or fl oz.
     expect(body.products[0]).toEqual({
-      barcode: '012345', name: 'Whole Milk', brand: 'Great Value', category: 'Dairy',
+      barcode: '012345', name: 'Whole Milk', brand: 'Great Value', category: 'Milk & Cream',
+      department: 'Dairy', subcategory: 'Milk', productType: 'Milk',
       imageUrl: 'https://cdn/milk.jpg', price: 3.99, regularPrice: 4.49,
-      unitPrice: 0.50, aisleNumber: '12', source: 'barcode',
+      unitPrice: 0.50, unitPriceUom: 'fl oz', priceUom: 'package',
+      isWeightBased: false, aisleNumber: '12', source: 'barcode',
       lastScannedAt: '2026-05-30T10:23:00Z',
     });
+    // a missing uom must come back as null, never undefined or a guess
+    expect(body.products[1].unitPriceUom).toBeNull();
+    expect(body.products[1].isWeightBased).toBe(false);
     expect(body.products[1].imageUrl).toBeNull();
     expect(body.products[1].regularPrice).toBeNull();
     expect(body.total).toBe(2);
