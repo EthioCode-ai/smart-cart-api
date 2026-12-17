@@ -69,49 +69,79 @@ const pad = (s, n) => String(s).padEnd(n);
     noName.forEach((p) => console.log(`      ${p.barcode}  "${p.name}"`));
   }
 
-  // Build the plan: for each name-key that contains at least one unusable row.
+  // Build the plan: for each name-key holding at least one unusable row.
+  //
+  // Rows that ALREADY have a usable barcode are never touched - not re-keyed,
+  // not deleted. They are real identities and merging them would conflate
+  // genuinely different products. "Rao's Marinara Sauce 32 oz" carries two
+  // real barcodes (074747417405 and 747479000018); those are two products
+  // that happen to share a name, not one product recorded twice.
   const plan = [];
+  const ambiguous = [];
   for (const [nameKey, members] of byKey) {
-    if (!members.some((p) => !isUsableBarcode(p.barcode))) continue;
+    const unusableMembers = members.filter((p) => !isUsableBarcode(p.barcode));
+    if (!unusableMembers.length) continue;
 
-    const usableSibling = members.find((p) => isUsableBarcode(p.barcode));
-    const canonicalKey = usableSibling ? usableSibling.barcode : nameKey;
+    const usableSiblings = members.filter((p) => isUsableBarcode(p.barcode));
 
-    // The survivor carries the richest data; prefer the most recently touched.
-    const sorted = [...members].sort((a, b) =>
+    let canonicalKey;
+    let adopted = false;
+    if (usableSiblings.length === 1) {
+      // Exactly one real barcode for this name: the scans belong to it.
+      canonicalKey = usableSiblings[0].barcode;
+      adopted = true;
+    } else {
+      // Zero, or several and therefore undecidable. Key by name; guessing
+      // which of two real products a nameless scan belongs to would invent
+      // an identity.
+      canonicalKey = nameKey;
+      if (usableSiblings.length > 1) {
+        ambiguous.push({ name: members[0].name, codes: usableSiblings.map((p) => p.barcode) });
+      }
+    }
+
+    // Only the unusable rows participate. The richest of them survives when
+    // there is no real barcode to adopt.
+    const sorted = [...unusableMembers].sort((a, b) =>
       new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at));
-    const survivor = usableSibling || sorted[0];
-    const losers = members.filter((p) => p.barcode !== canonicalKey);
+    const survivor = adopted ? usableSiblings[0] : sorted[0];
+    const toRemove = unusableMembers.filter((p) => p.barcode !== canonicalKey);
 
     plan.push({
       canonicalKey,
       nameKey,
+      adopted,
       name: survivor.name,
       survivor,
-      losers,
+      losers: adopted ? unusableMembers : toRemove.filter((p) => p !== survivor),
       // If ANY member is age-restricted the merged row must stay restricted,
-      // or suppressed wine would reappear under a new key.
+      // or suppressed wine reappears under a new key.
       ageRestricted: members.some((p) => p.is_age_restricted === true),
-      members,
+      members: unusableMembers,
+      untouchedSiblings: usableSiblings.length > 1 ? usableSiblings : [],
     });
   }
 
-  const merges = plan.filter((g) => g.losers.length > 0);
-  const rekeyOnly = plan.filter((g) => g.losers.length === 0 && g.canonicalKey !== g.survivor.barcode);
-  const rekeyCount = plan.filter((g) => g.survivor.barcode !== g.canonicalKey).length;
+  if (ambiguous.length) {
+    console.log(`\n  AMBIGUOUS - several real barcodes share a name, so the unusable`);
+    console.log(`  rows get a name key rather than being assigned to one of them:`);
+    ambiguous.forEach((a) => console.log(`      "${String(a.name).slice(0, 44)}"  ${a.codes.join(', ')}`));
+  }
+
+  const merges = plan.filter((g) => g.members.length > 1 || g.adopted);
 
   console.log(`\n  groups touched       : ${plan.length}`);
-  console.log(`  groups that merge    : ${merges.length}  (${merges.reduce((a, g) => a + g.members.length, 0)} rows -> ${merges.length})`);
-  console.log(`  groups re-keyed only : ${plan.length - merges.length}`);
+  console.log(`  rows removed by merge: ${plan.reduce((a, g) => a + g.losers.length, 0)}`);
+  console.log(`  groups adopting a real barcode: ${plan.filter((g) => g.adopted).length}`);
   console.log(`  age-restricted groups: ${plan.filter((g) => g.ageRestricted).length}`);
-  console.log(`  keeping a real barcode found on a sibling: ${plan.filter((g) => isUsableBarcode(g.canonicalKey) && g.canonicalKey !== g.nameKey).length}`);
 
-  const net = all.length - merges.reduce((a, g) => a + g.losers.length, 0);
+
+  const net = all.length - plan.reduce((a, g) => a + g.losers.length, 0);
   console.log(`  catalogue after      : ${all.length} -> ${net}`);
 
   console.log(`\n  biggest merges:`);
-  merges.sort((a, b) => b.members.length - a.members.length).slice(0, 10).forEach((g) =>
-    console.log(`    ${g.members.length}x -> ${pad(g.canonicalKey.slice(0, 22), 24)} "${String(g.name).slice(0, 44)}"${g.ageRestricted ? '  [age-restricted]' : ''}`));
+  plan.filter((g) => g.losers.length).sort((a, b) => b.losers.length - a.losers.length).slice(0, 12).forEach((g) =>
+    console.log(`    ${g.members.length} unusable -> ${pad(g.canonicalKey.slice(0, 22), 24)}${g.adopted ? ' [real UPC] ' : ' '}"${String(g.name).slice(0, 40)}"${g.ageRestricted ? ' [age-restricted]' : ''}`));
 
   // Everything whose barcode changes, for the dependent-row updates.
   const remap = [];
