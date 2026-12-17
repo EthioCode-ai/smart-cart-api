@@ -16,6 +16,7 @@ const {
 } = require('../services/visionIntel');
 const { normalizeNutrition } = require('../utils/nutritionPanel');
 const { resolveUnitPrice } = require('../utils/unitPrice');
+const { resolveProductKey, isUsableBarcode, rejectionReason } = require('../utils/barcodeKey');
 const router = express.Router();
 
 // ── Cloudinary Setup ─────────────────────────────────────────
@@ -888,11 +889,39 @@ router.post('/batch-price', optionalAuth, async (req, res) => {
     const results = [];
 
     for (const product of products) {
-      const { barcode, name, price, regularPrice, source, imageUrl } = product;
-      if (!barcode) continue;
+      const { barcode: rawBarcode, name, price, regularPrice, source, imageUrl } = product;
+
+      // ── Identity gate ──
+      // This used to be `if (!barcode) continue`, which accepted whatever the
+      // client sent. Walmart shelf tags print a QR short-link beside the
+      // price, the vision OCR returned it as the "upc", and it became the
+      // product's primary key - 303 products ended up keyed by a w-mt.co
+      // link, with 32 names duplicated 2-7 times because each photo produced
+      // a new token. A rate of scans became a pile of one-off products.
+      //
+      // Now an unusable value falls back to a key derived from the product
+      // name, which is stable across captures, so the second scan of a tag
+      // lands on the row the first one made.
+      const resolved = resolveProductKey({ barcode: rawBarcode, name });
+      if (!resolved.key) {
+        results.push({
+          barcode: rawBarcode || null,
+          products: `rejected:${resolved.reason}`,
+          storePrice: null,
+          marketPrice: null,
+        });
+        continue;
+      }
+      const barcode = resolved.key;
 
       const rowResult = {
         barcode,
+        // Tell the client when the key it sent was not used, and why, so a
+        // broken scanner shows up instead of silently fragmenting the
+        // catalogue the way this one did for ten months.
+        submittedBarcode: resolved.source === 'derived' ? (rawBarcode || null) : undefined,
+        keySource: resolved.source,
+        keyReason: resolved.reason || undefined,
         products: null,
         storePrice: null,
         marketPrice: null,
@@ -1118,7 +1147,7 @@ router.post('/ocr-vision', authenticate, async (req, res) => {
           content: [
             {
               type: 'text',
-              text: 'Read this grocery shelf price tag AND any visible product packaging or labels in the image. Return ONLY valid JSON with no markdown:\n{"product_name": "...", "brand": null, "category": "...", "price": 0.00, "regular_price": null, "unit_price": null, "upc": null, "confidence": 0.0}\n\nRules:\n- price = the main shelf price customers pay (the large number)\n- regular_price = only if there is a separate higher regular/was/original price\n- unit_price = per oz/per lb/per fl oz price if shown\n- product_name = combine info from BOTH the shelf tag AND visible product packaging to give the full, human-readable product name (e.g., if tag says "CON TOM SAUCE" and package says "Contadina", return "Contadina Tomato Sauce")\n- brand = the brand name from product packaging first, shelf tag second\n- category = classify as one of: produce, dairy, meat, seafood, bakery, deli, frozen, beverages, snacks, pantry, household, wine, beer, spirits, health, baby, pets, other\n- upc = barcode number if printed as digits on the tag (not QR codes)\n- confidence = your honest 0.0-1.0 certainty about the PRICE you returned. Calibrate as: 0.95+ for sharp, clearly-readable shelf tag with matching packaging; 0.80-0.95 for clear price but partial info; 0.60-0.80 for partial/uncertain reads where the digits are slightly blurry or you had to infer; below 0.60 if you are guessing because the tag is obscured, glared, or you cannot clearly see the price digits. Be honest — false confidence poisons the price database for every user nationwide.\n- All prices as numbers, not strings\n- If you cannot read a field, use null (but ALWAYS return a confidence number, never null)\n- IMPORTANT: Expand abbreviations (CON = Contadina, TOM = Tomato, CKN = Chicken, etc.)',
+              text: 'Read this grocery shelf price tag AND any visible product packaging or labels in the image. Return ONLY valid JSON with no markdown:\n{"product_name": "...", "brand": null, "category": "...", "price": 0.00, "regular_price": null, "unit_price": null, "upc": null, "confidence": 0.0}\n\nRules:\n- price = the main shelf price customers pay (the large number)\n- regular_price = only if there is a separate higher regular/was/original price\n- unit_price = per oz/per lb/per fl oz price if shown\n- product_name = combine info from BOTH the shelf tag AND visible product packaging to give the full, human-readable product name (e.g., if tag says "CON TOM SAUCE" and package says "Contadina", return "Contadina Tomato Sauce")\n- brand = the brand name from product packaging first, shelf tag second\n- category = classify as one of: produce, dairy, meat, seafood, bakery, deli, frozen, beverages, snacks, pantry, household, wine, beer, spirits, health, baby, pets, other\n- upc = ONLY the barcode digits printed on the tag, and only if there are exactly 8, 12, 13 or 14 of them. NEVER return a URL, a QR code, a short-link such as w-mt.co/q/..., a SKU, an item number, or any string containing letters, dots or slashes. If no printed digits are legible, return null. A wrong upc permanently splits one product into many in our database, which is worse than no upc at all\n- confidence = your honest 0.0-1.0 certainty about the PRICE you returned. Calibrate as: 0.95+ for sharp, clearly-readable shelf tag with matching packaging; 0.80-0.95 for clear price but partial info; 0.60-0.80 for partial/uncertain reads where the digits are slightly blurry or you had to infer; below 0.60 if you are guessing because the tag is obscured, glared, or you cannot clearly see the price digits. Be honest — false confidence poisons the price database for every user nationwide.\n- All prices as numbers, not strings\n- If you cannot read a field, use null (but ALWAYS return a confidence number, never null)\n- IMPORTANT: Expand abbreviations (CON = Contadina, TOM = Tomato, CKN = Chicken, etc.)',
             },
             {
               type: 'image_url',
@@ -1196,7 +1225,14 @@ router.post('/ocr-vision', authenticate, async (req, res) => {
       price: parsed.price || null,
       regular_price: parsed.regular_price || null,
       unit_price: parsed.unit_price || null,
-      upc: parsed.upc || null,
+      // The prompt forbids URLs, SKUs and short-links here, but a prompt is a
+      // request, not a guarantee - a shelf-tag link came back as the "upc"
+      // often enough to key 303 products. Drop anything that is not a real
+      // code rather than passing it on to become a primary key.
+      upc: isUsableBarcode(parsed.upc) ? String(parsed.upc).trim() : null,
+      upcRejected: (parsed.upc && !isUsableBarcode(parsed.upc))
+        ? rejectionReason(parsed.upc)
+        : undefined,
       confidence,
       source: 'gpt_vision',
     });
