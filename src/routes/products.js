@@ -15,6 +15,7 @@ const {
   HARD_EXCLUDE,
 } = require('../services/visionIntel');
 const { normalizeNutrition } = require('../utils/nutritionPanel');
+const { resolveUnitPrice } = require('../utils/unitPrice');
 const router = express.Router();
 
 // ── Cloudinary Setup ─────────────────────────────────────────
@@ -651,6 +652,11 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           -- the unit a unit_price is expressed in. Without it the client
           -- cannot render it: real values include oz, fl oz, lb, ea, bunch.
           COALESCE(sp_store.unit_price_uom, sp_any.unit_price_uom, p.unit_price_uom) AS unit_price_uom,
+          -- the catalogue keeps four decimal places where store_prices keeps
+          -- two; resolveUnitPrice serves whichever is precise and in the
+          -- same unit, so cheap per-ounce rates are not rounded 25% high.
+          p.unit_price AS product_unit_price,
+          p.unit_price_uom AS product_unit_price_uom,
           CASE
             WHEN sp_store.price IS NOT NULL THEN 'store'
             WHEN sp_any.price IS NOT NULL THEN 'other_store'
@@ -684,6 +690,8 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           sp.regular_price,
           sp.unit_price,
           COALESCE(sp.unit_price_uom, p.unit_price_uom) AS unit_price_uom,
+          p.unit_price AS product_unit_price,
+          p.unit_price_uom AS product_unit_price_uom,
           CASE WHEN sp.price IS NOT NULL THEN 'store' ELSE 'product' END AS price_source
         FROM products p
         LEFT JOIN LATERAL (
@@ -722,7 +730,9 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         if (categoryFilter) wordParams.push(categoryFilter);
         const wordResult = await query(
           `SELECT DISTINCT p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel, p.price,
-             NULL as regular_price, p.unit_price, p.unit_price_uom, 'product' as price_source
+             NULL as regular_price, p.unit_price, p.unit_price_uom,
+             p.unit_price AS product_unit_price, p.unit_price_uom AS product_unit_price_uom,
+             'product' as price_source
            FROM products p
            WHERE (${wordConditions})
              ${catWordClause}
@@ -737,23 +747,31 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
       }
     }
 
-    let options = result.rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      brand: row.brand || null,
-      category: row.category,
-      barcode: row.barcode,
-      imageUrl: row.image_url,
-      price: parseFloat(row.price) || 0,
-      regularPrice: row.regular_price ? parseFloat(row.regular_price) : null,
-      unitPrice: row.unit_price ? parseFloat(row.unit_price) : null,
-      // never send a unit price without the unit it is measured in
-      unitPriceUom: row.unit_price_uom || null,
-      priceSource: row.price_source,
-      // _productIntel is internal to the re-rank step below; stripped
-      // before the response so the frontend keeps the same contract.
-      _productIntel: row.product_intel || null,
-    }));
+    let options = result.rows.map(row => {
+      const unit = resolveUnitPrice({
+        preciseValue: row.product_unit_price,
+        preciseUom: row.product_unit_price_uom,
+        rowValue: row.unit_price,
+        rowUom: row.unit_price_uom,
+      });
+      return {
+        id: row.id,
+        name: row.name,
+        brand: row.brand || null,
+        category: row.category,
+        barcode: row.barcode,
+        imageUrl: row.image_url,
+        price: parseFloat(row.price) || 0,
+        regularPrice: row.regular_price ? parseFloat(row.regular_price) : null,
+        unitPrice: unit.value,
+        // never send a unit price without the unit it is measured in
+        unitPriceUom: unit.uom,
+        priceSource: row.price_source,
+        // _productIntel is internal to the re-rank step below; stripped
+        // before the response so the frontend keeps the same contract.
+        _productIntel: row.product_intel || null,
+      };
+    });
 
     // Overlay market prices if location provided
     if (lat && lng && options.length > 0) {
@@ -1234,13 +1252,21 @@ router.get('/:barcode/detail', optionalAuth, async (req, res) => {
       );
       if (spResult.rows.length > 0) {
         const sp = spResult.rows[0];
+        // store_prices.unit_price is numeric(10,2); the catalogue column keeps
+        // four places. Serve the precise figure when both mean the same unit.
+        const unit = resolveUnitPrice({
+          preciseValue: p.unit_price,
+          preciseUom: p.unit_price_uom,
+          rowValue: sp.unit_price,
+          rowUom: sp.unit_price_uom,
+        });
         storePrice = {
           storeId,
           storeName: sp.store_name,
           price: sp.price !== null ? parseFloat(sp.price) : null,
           regularPrice: sp.regular_price !== null ? parseFloat(sp.regular_price) : null,
-          unitPrice: sp.unit_price !== null ? parseFloat(sp.unit_price) : null,
-          unitPriceUom: sp.unit_price_uom || null,
+          unitPrice: unit.value,
+          unitPriceUom: unit.uom,
           priceUom: sp.price_uom || null,
           isWeightBased: sp.is_weight_based === true,
           aisleNumber: sp.aisle_number,

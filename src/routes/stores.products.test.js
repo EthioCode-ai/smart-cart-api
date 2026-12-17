@@ -108,6 +108,55 @@ describe('GET /api/stores/:id/products', () => {
     expect(body.offset).toBe(0);
   });
 
+  test('serves the precise unit price, not the cents-rounded store column', async () => {
+    // store_prices.unit_price was numeric(10,2) and rounded a RATE to cents:
+    // gallon milk's true 0.0250/fl oz was stored as 0.03, which renders as
+    // 3.0c instead of 2.5c - 20% high. The catalogue column keeps four
+    // places, so when both name the same unit the precise one must win.
+    query
+      .mockResolvedValueOnce({ rows: [{ id: STORE_ID, name: 'Walmart' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          barcode: 'WMT-10450118', name: 'Great Value Whole Vitamin D Milk, Gallon',
+          brand: 'Great Value', category: 'Milk & Cream', department: 'Dairy',
+          subcategory: 'Milk', product_type: 'Milk', image_url: null,
+          price: '3.12', regular_price: null,
+          product_unit_price: '0.0250', product_unit_price_uom: 'fl oz',
+          unit_price: '0.03', unit_price_uom: 'fl oz',
+          price_uom: 'package', is_weight_based: false, aisle_number: 'A27',
+          source: 'walmart_listing', last_scanned_at: '2026-12-15T00:00:00Z',
+          total_count: '1',
+        }],
+      });
+
+    const { body } = await call(app(), 'GET', `/api/stores/${STORE_ID}/products`);
+    expect(body.products[0].unitPrice).toBe(0.025);
+    expect(body.products[0].unitPriceUom).toBe('fl oz');
+  });
+
+  test('keeps the observed store rate when the two columns name different units', async () => {
+    // Not a rounding artefact - a different unit is a different measurement,
+    // and converting it would invent data.
+    query
+      .mockResolvedValueOnce({ rows: [{ id: STORE_ID, name: 'Walmart' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          barcode: 'WMT-1', name: 'Bananas', brand: null, category: 'Fruit',
+          department: 'Fresh Produce', subcategory: 'Bananas', product_type: 'Bananas',
+          image_url: null, price: '0.50', regular_price: null,
+          product_unit_price: '0.0310', product_unit_price_uom: 'oz',
+          unit_price: '0.50', unit_price_uom: 'lb',
+          price_uom: 'lb', is_weight_based: true, aisle_number: 'A1',
+          source: 'walk_scan', last_scanned_at: '2026-12-15T00:00:00Z',
+          total_count: '1',
+        }],
+      });
+
+    const { body } = await call(app(), 'GET', `/api/stores/${STORE_ID}/products`);
+    expect(body.products[0].unitPrice).toBe(0.5);
+    expect(body.products[0].unitPriceUom).toBe('lb');
+  });
+
   test('returns empty list with total=0 when no products scanned at store', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: STORE_ID, name: 'Empty Mart' }] })

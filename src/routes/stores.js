@@ -4,6 +4,7 @@
 // ============================================================
 const express = require('express');
 const { query, successResponse, errorResponse } = require('../models/db');
+const { resolveUnitPrice } = require('../utils/unitPrice');
 const { authenticate, optionalAuth } = require('../middleware/auth');
 const router = express.Router();
 
@@ -478,6 +479,10 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
       `SELECT
          p.barcode, p.name, p.brand, p.category, p.image_url,
          p.department, p.subcategory, p.product_type,
+         -- products.unit_price is numeric(10,4); store_prices.unit_price is
+         -- numeric(10,2). Both are returned so resolveUnitPrice can serve the
+         -- precise one - rounding a rate to cents is 25% off on cheap items.
+         p.unit_price AS product_unit_price, p.unit_price_uom AS product_unit_price_uom,
          sp.price, sp.regular_price, sp.unit_price, sp.unit_price_uom,
          sp.price_uom, sp.is_weight_based,
          sp.aisle_number, sp.source, sp.updated_at AS last_scanned_at,
@@ -497,27 +502,35 @@ router.get('/:id/products', optionalAuth, async (req, res) => {
 
     const rows = productsResult.rows;
     const total = rows.length > 0 ? parseInt(rows[0].total_count, 10) : 0;
-    const products = rows.map(row => ({
-      barcode: row.barcode,
-      name: row.name,
-      brand: row.brand,
-      category: row.category,
-      department: row.department,
-      subcategory: row.subcategory,
-      productType: row.product_type,
-      imageUrl: row.image_url,
-      price: row.price !== null ? parseFloat(row.price) : null,
-      regularPrice: row.regular_price !== null ? parseFloat(row.regular_price) : null,
-      unitPrice: row.unit_price !== null ? parseFloat(row.unit_price) : null,
-      // a unit price is meaningless without its unit; always paired
-      unitPriceUom: row.unit_price_uom || null,
-      priceUom: row.price_uom || null,
-      // true when the price above IS the per-unit rate, not a package price
-      isWeightBased: row.is_weight_based === true,
-      aisleNumber: row.aisle_number,
-      source: row.source,
-      lastScannedAt: row.last_scanned_at,
-    }));
+    const products = rows.map(row => {
+      const unit = resolveUnitPrice({
+        preciseValue: row.product_unit_price,
+        preciseUom: row.product_unit_price_uom,
+        rowValue: row.unit_price,
+        rowUom: row.unit_price_uom,
+      });
+      return {
+        barcode: row.barcode,
+        name: row.name,
+        brand: row.brand,
+        category: row.category,
+        department: row.department,
+        subcategory: row.subcategory,
+        productType: row.product_type,
+        imageUrl: row.image_url,
+        price: row.price !== null ? parseFloat(row.price) : null,
+        regularPrice: row.regular_price !== null ? parseFloat(row.regular_price) : null,
+        unitPrice: unit.value,
+        // a unit price is meaningless without its unit; always paired
+        unitPriceUom: unit.uom,
+        priceUom: row.price_uom || null,
+        // true when the price above IS the per-unit rate, not a package price
+        isWeightBased: row.is_weight_based === true,
+        aisleNumber: row.aisle_number,
+        source: row.source,
+        lastScannedAt: row.last_scanned_at,
+      };
+    });
 
     successResponse(res, {
       store: { id: storeResult.rows[0].id, name: storeResult.rows[0].name },
