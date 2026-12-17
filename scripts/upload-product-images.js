@@ -120,6 +120,12 @@ const db = require('../src/models/db');
         `UPDATE products SET image_url = $2, updated_at = NOW() WHERE barcode = $1`,
         [r.barcode, res.secure_url]);
       set += rowCount;
+      // also record the hosted URL against the image row itself, so
+      // product_images knows which assets are published vs local-only
+      await db.query(
+        `UPDATE product_images SET url = $2, updated_at = NOW()
+          WHERE barcode = $1 AND position = 1`,
+        [r.barcode, res.secure_url]);
       if (up <= 2) console.log(`    ${r.barcode} -> ${res.secure_url}`);
     } catch (e) {
       fail++;

@@ -647,6 +647,9 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           COALESCE(sp_store.price, sp_any.price, p.price) AS price,
           COALESCE(sp_store.regular_price, sp_any.regular_price) AS regular_price,
           COALESCE(sp_store.unit_price, sp_any.unit_price) AS unit_price,
+          -- the unit a unit_price is expressed in. Without it the client
+          -- cannot render it: real values include oz, fl oz, lb, ea, bunch.
+          COALESCE(sp_store.unit_price_uom, sp_any.unit_price_uom, p.unit_price_uom) AS unit_price_uom,
           CASE
             WHEN sp_store.price IS NOT NULL THEN 'store'
             WHEN sp_any.price IS NOT NULL THEN 'other_store'
@@ -656,7 +659,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         LEFT JOIN store_prices sp_store
           ON sp_store.barcode = p.barcode AND sp_store.store_id = $2
         LEFT JOIN LATERAL (
-          SELECT price, regular_price, unit_price
+          SELECT price, regular_price, unit_price, unit_price_uom
           FROM store_prices
           WHERE barcode = p.barcode AND store_id != $2
           ORDER BY updated_at DESC
@@ -679,10 +682,11 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           COALESCE(sp.price, p.price) AS price,
           sp.regular_price,
           sp.unit_price,
+          COALESCE(sp.unit_price_uom, p.unit_price_uom) AS unit_price_uom,
           CASE WHEN sp.price IS NOT NULL THEN 'store' ELSE 'product' END AS price_source
         FROM products p
         LEFT JOIN LATERAL (
-          SELECT price, regular_price, unit_price
+          SELECT price, regular_price, unit_price, unit_price_uom
           FROM store_prices
           WHERE barcode = p.barcode
           ORDER BY updated_at DESC
@@ -717,7 +721,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         if (categoryFilter) wordParams.push(categoryFilter);
         const wordResult = await query(
           `SELECT DISTINCT p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel, p.price,
-             NULL as regular_price, NULL as unit_price, 'product' as price_source
+             NULL as regular_price, p.unit_price, p.unit_price_uom, 'product' as price_source
            FROM products p
            WHERE (${wordConditions})
              ${catWordClause}
@@ -742,6 +746,8 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
       price: parseFloat(row.price) || 0,
       regularPrice: row.regular_price ? parseFloat(row.regular_price) : null,
       unitPrice: row.unit_price ? parseFloat(row.unit_price) : null,
+      // never send a unit price without the unit it is measured in
+      unitPriceUom: row.unit_price_uom || null,
       priceSource: row.price_source,
       // _productIntel is internal to the re-rank step below; stripped
       // before the response so the frontend keeps the same contract.
@@ -754,7 +760,7 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         const barcodes = options.filter(o => o.barcode).map(o => o.barcode);
         if (barcodes.length > 0) {
           const mpResult = await query(
-            `SELECT DISTINCT ON (barcode) barcode, price, unit_price, regular_price
+            `SELECT DISTINCT ON (barcode) barcode, price, unit_price, unit_price_uom, regular_price
              FROM market_prices
              WHERE barcode = ANY($1)
                AND (6371 * acos(
@@ -778,6 +784,8 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
                 ...opt,
                 price: parseFloat(mp.price) || opt.price,
                 unitPrice: mp.unit_price ? parseFloat(mp.unit_price) : opt.unitPrice,
+                // keep the unit aligned with whichever unit price won
+                unitPriceUom: mp.unit_price ? (mp.unit_price_uom || null) : opt.unitPriceUom,
                 regularPrice: mp.regular_price ? parseFloat(mp.regular_price) : opt.regularPrice,
                 priceSource: 'market',
               };

@@ -69,13 +69,24 @@ function readCsv(file) {
   const h = rows.shift();
   return rows.filter((x) => x.length > 1).map((x) => Object.fromEntries(h.map((k, i) => [k, x[i] ?? ''])));
 }
+const { categoryFor, unmapped } = require('./lib/category-map');
+
 const pick = (suffix) => {
   const f = fs.readdirSync(BUNDLE).find((n) => n.endsWith(suffix));
   if (!f) throw new Error(`bundle is missing a *${suffix}`);
   return path.join(BUNDLE, f);
 };
 const truthy = (v) => /^(1|true|yes)$/i.test(String(v ?? '').trim());
-const num = (v) => { const n = Number(String(v ?? '').trim()); return Number.isFinite(n) ? n : null; };
+// An ABSENT value must be null, never 0. Number('') === 0, so an empty CSV
+// cell would otherwise be stored as a real zero - and "regular_price = 0"
+// does not mean unknown, it means the item is normally free, which makes
+// sale-detection compute nonsense discounts.
+const num = (v) => {
+  const s = String(v ?? '').trim();
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+};
 
 // ---------- load ----------
 const products = fs.readFileSync(pick('Products.jsonl'), 'utf8')
@@ -162,11 +173,22 @@ for (const p of products) {
     nutrition.as_of = null;
   }
 
+  // department + product_type come from source; category is DERIVED.
+  const { category, derived } = categoryFor(p.department, p.product_type);
+  const prRow = priceBy.get(p.item_id);
+
   plan.products.push({
     barcode,
     name: p.product_name.slice(0, 255),
     brand: (p.brand || '').slice(0, 255) || null,
-    category: p.department,
+    category,
+    department: p.department || null,
+    subcategory: p.product_type || null,
+    productType: p.product_type || null,
+    taxonomySource: derived ? 'derived' : 'walmart_listing',
+    // unit price travels WITH its unit, always
+    unitPrice: prRow ? num(prRow.unit_price_value) : null,
+    unitPriceUom: prRow ? (prRow.unit_price_uom || null) : null,
     price: 0,                       // deliberate: see header
     image_url: null,                // until Cloudinary upload
     nutrition: Object.keys(nutrition).length ? nutrition : null,
@@ -209,6 +231,10 @@ for (const p of products) {
       price,
       priceBasis: basis,
       estimatedPackagePrice: estimate,
+      // unitPriceValue is always carried now that unit_price_uom exists to
+      // qualify it. The old --with-unit-price gate existed only because a
+      // bare number was unsafe to display.
+      unitPriceValue: unitVal,
       unitPrice: WITH_UNIT_PRICE ? unitVal : null,
       unitUom,
       regularPrice: num(pr.regular_price_usd),
@@ -338,24 +364,34 @@ const { writeMarketPrice } = require('../src/services/marketPriceWriter');
   let pIns = 0, pUpd = 0;
   for (const r of plan.products) {
     const { rows } = await db.query(
-      `INSERT INTO products (barcode, name, brand, category, price, image_url,
-                             nutrition, ingredients, product_intel)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      `INSERT INTO products (barcode, name, brand, category, department, subcategory,
+                             product_type, taxonomy_source, price, image_url,
+                             nutrition, ingredients, product_intel,
+                             unit_price, unit_price_uom)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (barcode) DO UPDATE SET
             name          = EXCLUDED.name,
             brand         = COALESCE(EXCLUDED.brand,        products.brand),
             category      = COALESCE(EXCLUDED.category,     products.category),
+            department    = COALESCE(EXCLUDED.department,   products.department),
+            subcategory   = COALESCE(EXCLUDED.subcategory,  products.subcategory),
+            product_type  = COALESCE(EXCLUDED.product_type, products.product_type),
+            taxonomy_source = EXCLUDED.taxonomy_source,
             image_url     = COALESCE(products.image_url,    EXCLUDED.image_url),
             nutrition     = COALESCE(EXCLUDED.nutrition,    products.nutrition),
             ingredients   = COALESCE(EXCLUDED.ingredients,  products.ingredients),
+            unit_price    = COALESCE(EXCLUDED.unit_price,   products.unit_price),
+            unit_price_uom= COALESCE(EXCLUDED.unit_price_uom, products.unit_price_uom),
             product_intel = COALESCE(products.product_intel, '{}'::jsonb)
                               || COALESCE(EXCLUDED.product_intel, '{}'::jsonb),
             updated_at    = NOW()
        RETURNING (xmax = 0) AS inserted`,
-      [r.barcode, r.name, r.brand, r.category, r.price, r.image_url,
+      [r.barcode, r.name, r.brand, r.category, r.department, r.subcategory,
+       r.productType, r.taxonomySource, r.price, r.image_url,
        r.nutrition ? JSON.stringify(r.nutrition) : null,
        r.ingredients || null,
-       JSON.stringify(r.product_intel)]);
+       JSON.stringify(r.product_intel),
+       r.unitPrice, r.unitPriceUom]);
     rows[0].inserted ? pIns++ : pUpd++;
   }
   console.log(`  products: ${pIns} inserted, ${pUpd} updated`);
@@ -366,18 +402,26 @@ const { writeMarketPrice } = require('../src/services/marketPriceWriter');
   for (const m of plan.marketPrices) {
     const { rows } = await db.query(
       `INSERT INTO store_prices (store_id, barcode, price, regular_price,
-                                 aisle_number, source, unit_price, confidence)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                                 aisle_number, source, unit_price, unit_price_uom,
+                                 price_uom, is_weight_based, confidence)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        ON CONFLICT (store_id, barcode) DO UPDATE SET
-            price        = EXCLUDED.price,
-            regular_price= COALESCE(EXCLUDED.regular_price, store_prices.regular_price),
-            aisle_number = COALESCE(EXCLUDED.aisle_number,  store_prices.aisle_number),
-            source       = EXCLUDED.source,
-            unit_price   = COALESCE(EXCLUDED.unit_price,    store_prices.unit_price),
-            updated_at   = NOW()
+            price          = EXCLUDED.price,
+            regular_price  = EXCLUDED.regular_price,
+            aisle_number   = COALESCE(EXCLUDED.aisle_number, store_prices.aisle_number),
+            source         = EXCLUDED.source,
+            unit_price     = EXCLUDED.unit_price,
+            unit_price_uom = EXCLUDED.unit_price_uom,
+            price_uom      = EXCLUDED.price_uom,
+            is_weight_based= EXCLUDED.is_weight_based,
+            updated_at     = NOW()
        RETURNING (xmax = 0) AS inserted`,
       [storeId, m.barcode, m.price, m.regularPrice,
-       aisleByBarcode.get(m.barcode) || null, m.source, m.unitPrice, 1.0]);
+       aisleByBarcode.get(m.barcode) || null, m.source,
+       m.unitPriceValue, m.unitUom || null,
+       // for a weight-based row the stored price IS the per-unit rate
+       m.weightBased ? (m.unitUom || null) : 'package',
+       m.weightBased, 1.0]);
     rows[0].inserted ? spIns++ : spUpd++;
   }
   console.log(`  store_prices: ${spIns} inserted, ${spUpd} updated`);
@@ -436,6 +480,105 @@ const { writeMarketPrice } = require('../src/services/marketPriceWriter');
     } catch (e) { aErr++; if (aErr <= 3) console.log(`     aisle ${a.aisle}: ${e.message}`); }
   }
   console.log(`  store_aisles: ${aIns} new | aisle_departments: ${adIns} new | errors: ${aErr}`);
+
+  // --- 6. product_listings: the full source observation ---
+  // Stores what the listing ACTUALLY SAID, verbatim, including the fields
+  // the other tables have no column for. price_usd here is the source value
+  // (for weight-based items that is the package estimate); the transformed
+  // primary price lives in market_prices/store_prices.
+  let lIns = 0, lUpd = 0, lErr = 0;
+  for (const p of products) {
+    const pr = priceBy.get(p.item_id);
+    if (!pr) continue;
+    if (truthy(pr.is_alcoholic) && !INCLUDE_ALCOHOL) continue;   // quarantined: no product row to reference
+    const ai = aisleBy.get(p.item_id);
+    const barcode = pr.barcode;
+    const weightBased = truthy(pr.is_weight_based) || /weight/i.test(pr.price_basis || '');
+    try {
+      const { rows } = await db.query(
+        `INSERT INTO product_listings (
+           barcode, store_id, observed_date,
+           price_usd, price_uom, price_basis,
+           is_weight_based, is_estimated, estimated_price_usd, estimated_weight_lb,
+           unit_price_value, unit_price_uom, unit_price_source,
+           previous_price_usd, regular_price_usd,
+           aisle, inventory_status, rating, review_count,
+           snap_eligible, sponsored, pack_count, is_alcoholic,
+           variation, description,
+           retailer_item_id, retailer_store_id, product_url, listing_evidence,
+           source, coordinate_source)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
+                 $20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+         ON CONFLICT (barcode, store_id, observed_date) DO UPDATE SET
+           price_usd=EXCLUDED.price_usd, price_uom=EXCLUDED.price_uom,
+           price_basis=EXCLUDED.price_basis,
+           is_weight_based=EXCLUDED.is_weight_based, is_estimated=EXCLUDED.is_estimated,
+           estimated_price_usd=EXCLUDED.estimated_price_usd,
+           estimated_weight_lb=EXCLUDED.estimated_weight_lb,
+           unit_price_value=EXCLUDED.unit_price_value, unit_price_uom=EXCLUDED.unit_price_uom,
+           unit_price_source=EXCLUDED.unit_price_source,
+           previous_price_usd=EXCLUDED.previous_price_usd,
+           regular_price_usd=EXCLUDED.regular_price_usd,
+           aisle=EXCLUDED.aisle, inventory_status=EXCLUDED.inventory_status,
+           rating=EXCLUDED.rating, review_count=EXCLUDED.review_count,
+           snap_eligible=EXCLUDED.snap_eligible, sponsored=EXCLUDED.sponsored,
+           pack_count=EXCLUDED.pack_count, is_alcoholic=EXCLUDED.is_alcoholic,
+           variation=EXCLUDED.variation, description=EXCLUDED.description,
+           product_url=EXCLUDED.product_url, listing_evidence=EXCLUDED.listing_evidence,
+           updated_at=NOW()
+         RETURNING (xmax = 0) AS inserted`,
+        [barcode, storeId, pr.observed_date || p.observed_date,
+         num(pr.price_usd), pr.price_uom || null, pr.price_basis || null,
+         weightBased, truthy(pr.is_estimated),
+         num(pr.estimated_price_usd) ?? (weightBased ? num(pr.price_usd) : null),
+         num(pr.estimated_weight_lb),
+         num(pr.unit_price_value), pr.unit_price_uom || null, pr.unit_price_source || null,
+         num(pr.previous_price_usd), num(pr.regular_price_usd),
+         ai ? ai.aisle : null, p.inventory_status || null,
+         num(p.rating), num(p.review_count),
+         p.snap_eligible_displayed == null ? null : truthy(p.snap_eligible_displayed) || p.snap_eligible_displayed === 1,
+         p.sponsored == null ? null : (truthy(p.sponsored) || p.sponsored === 1),
+         num(pr.pack_count), truthy(pr.is_alcoholic),
+         p.variation || null, p.prior_description || null,
+         p.item_id, pr.store_id, p.product_url || null, p.listing_evidence || null,
+         pr.price_source || 'walmart_listing', pr.coordinate_source || null]);
+      rows[0].inserted ? lIns++ : lUpd++;
+    } catch (e) { lErr++; if (lErr <= 3) console.log(`     listing ${barcode}: ${e.message}`); }
+  }
+  console.log(`  product_listings: ${lIns} inserted, ${lUpd} updated, ${lErr} errors`);
+
+  // --- 7. product_images: EVERY image, not just the display shot ---
+  // url stays NULL here; upload-product-images.js fills it for the images
+  // we choose to publish. Label shots are recorded but deliberately unhosted.
+  let imgIns = 0, imgUpd = 0, imgErr = 0;
+  for (const p of products) {
+    const pr = priceBy.get(p.item_id);
+    if (!pr) continue;
+    if (truthy(pr.is_alcoholic) && !INCLUDE_ALCOHOL) continue;
+    for (const im of p.images || []) {
+      try {
+        const { rows } = await db.query(
+          `INSERT INTO product_images (barcode, position, source_url, local_path,
+                                       width, height, sha256, is_display,
+                                       is_nutrition_label, is_ingredient_label, source)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           ON CONFLICT (barcode, position) DO UPDATE SET
+             source_url=EXCLUDED.source_url, local_path=EXCLUDED.local_path,
+             width=EXCLUDED.width, height=EXCLUDED.height, sha256=EXCLUDED.sha256,
+             is_display=EXCLUDED.is_display,
+             is_nutrition_label=EXCLUDED.is_nutrition_label,
+             is_ingredient_label=EXCLUDED.is_ingredient_label,
+             source=EXCLUDED.source, updated_at=NOW()
+           RETURNING (xmax = 0) AS inserted`,
+          [pr.barcode, Number(im.position), im.image_url || null, im.local_path || null,
+           im.width || null, im.height || null, im.sha256 || null,
+           Number(im.position) === 1,
+           !!im.nutrition_label, !!im.ingredient_label, im.source || null]);
+        rows[0].inserted ? imgIns++ : imgUpd++;
+      } catch (e) { imgErr++; if (imgErr <= 3) console.log(`     image ${pr.barcode}#${im.position}: ${e.message}`); }
+    }
+  }
+  console.log(`  product_images: ${imgIns} inserted, ${imgUpd} updated, ${imgErr} errors`);
 
   console.log('\nDONE.');
   await db.pool.end();
