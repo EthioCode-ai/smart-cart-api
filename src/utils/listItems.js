@@ -110,4 +110,49 @@ function mapListItem(item) {
   };
 }
 
-module.exports = { listItemSelect, mapListItem };
+/**
+ * Give barcode-less rows something to open.
+ *
+ * 364 of 385 list items carry no barcode - they were typed, not scanned - and
+ * the app will not make a row tappable without one, because a tap that lands
+ * on "Could not load this product" is worse than no affordance. The effect was
+ * that almost no list row showed item details when pressed.
+ *
+ * Resolving the typed name against the catalogue fixes that without touching
+ * the stored row: the item keeps the user's own wording, and gains a
+ * `resolvedBarcode` the app can open. minTier 3 means the catalogue has to
+ * agree on what the product is, so "milk" resolves and "garlic" (which we do
+ * not stock) stays blank rather than opening Garlic Salt.
+ *
+ * Bounded: at most `cap` lookups per request, newest items first, so a large
+ * shared list cannot turn one page load into hundreds of queries.
+ */
+async function attachResolvedProducts(db, items, { storeId, cap = 40 } = {}) {
+  const { resolveIngredient } = require('./ingredientMatch');
+  const pending = items.filter((i) => !i.barcode && i.name).slice(0, cap);
+  // One lookup per DISTINCT name: shopping lists repeat "milk" across lists.
+  const byName = new Map();
+  for (const item of pending) {
+    const key = item.name.trim().toLowerCase();
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push(item);
+  }
+  await Promise.all([...byName.entries()].map(async ([name, rows]) => {
+    try {
+      const p = await resolveIngredient(db, name, { storeId, minTier: 3 });
+      if (!p) return;
+      for (const row of rows) {
+        row.resolvedBarcode = p.barcode || null;
+        row.resolvedName = p.name || null;
+        if (!row.imageUrl && p.image_url) row.imageUrl = p.image_url;
+        if (row.subcategory === null && p.subcategory) row.subcategory = p.subcategory;
+        if (row.productType === null && p.product_type) row.productType = p.product_type;
+      }
+    } catch (e) {
+      // A resolver failure must never fail the list itself.
+    }
+  }));
+  return items;
+}
+
+module.exports = { listItemSelect, mapListItem, attachResolvedProducts };

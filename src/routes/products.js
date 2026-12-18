@@ -7,6 +7,7 @@ const { query, successResponse, errorResponse } = require('../models/db');
 const { optionalAuth, authenticate } = require('../middleware/auth');
 const { writeMarketPrice } = require('../services/marketPriceWriter');
 const { formatScopeSql } = require('../utils/marketScope');
+const { headNounForms } = require('../utils/ingredientMatch');
 const { validatePriceWrite } = require('../utils/priceValidator');
 const { awardPoints, POINT_VALUES } = require('../services/pointsService');
 const fraudDetector = require('../services/fraudDetector');
@@ -751,8 +752,66 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
 
     let result = await query(queryText, params);
 
-    // If few results, try matching individual words
-    if (result.rows.length < 3 && words.length > 0) {
+    // ── Widen to OTHER BRANDS OF THE SAME THING ──
+    // The Brand Picker asks "which brand of this?" and the caller passes the
+    // item's full name. A full name LIKE-matches only itself, so this used to
+    // fall straight through to an any-word OR match: for "Great Value Whole
+    // Vitamin D Milk, Gallon" that returned Hunt's WHOLE Tomatoes, Ziploc
+    // GALLON Bags and Great American Blackberry Cobbler. Only 4 of 20 rows
+    // were milk.
+    //
+    // The catalogue already records what a product IS. Take product_type from
+    // the row we matched (or from the query when nothing matched), reduce it
+    // to its head noun, and return that whole category: "Milk" -> every milk,
+    // which is the question actually being asked.
+    if (result.rows.length < parseInt(limit) && words.length > 0) {
+      try {
+        const seedType = result.rows[0]?.product_type
+          || result.rows[0]?.product_intel?.product_type
+          || q;
+        const catForms = headNounForms(seedType);
+        if (catForms.length > 0) {
+          const catResult = await query(
+            `SELECT DISTINCT ON (p.id)
+               p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel,
+               p.department, p.subcategory, p.product_type,
+               pl.rating, pl.review_count, pl.snap_eligible, pl.inventory_status,
+               COALESCE(sp_store.price, p.price) AS price,
+               sp_store.regular_price,
+               COALESCE(sp_store.unit_price, p.unit_price) AS unit_price,
+               COALESCE(sp_store.unit_price_uom, p.unit_price_uom) AS unit_price_uom,
+               p.unit_price AS product_unit_price,
+               p.unit_price_uom AS product_unit_price_uom,
+               sp_store.aisle_number AS aisle,
+               CASE WHEN sp_store.price IS NOT NULL THEN 'store' ELSE 'product' END AS price_source
+             FROM products p
+             LEFT JOIN store_prices sp_store
+               ON sp_store.barcode = p.barcode AND sp_store.store_id = $2::uuid
+             LEFT JOIN LATERAL (
+               SELECT rating, review_count, snap_eligible, inventory_status
+                 FROM product_listings WHERE barcode = p.barcode
+                ORDER BY observed_date DESC NULLS LAST LIMIT 1
+             ) pl ON true
+            WHERE p.is_age_restricted = FALSE
+              AND LOWER(regexp_replace(COALESCE(p.product_intel->>'product_type', p.product_type, ''),
+                                       '^.*[[:space:]]', '')) = ANY($1::text[])
+            ORDER BY p.id, sp_store.price NULLS LAST
+            LIMIT $3`,
+            [catForms, storeId || null, parseInt(limit)],
+          );
+          const seen = new Set(result.rows.map((r) => r.id));
+          const add = catResult.rows.filter((r) => !seen.has(r.id));
+          result = { rows: [...result.rows, ...add].slice(0, parseInt(limit)) };
+        }
+      } catch (catErr) {
+        console.error('Brand-options category widening error:', catErr.message);
+      }
+    }
+
+    // Last resort only. Still nothing, so try individual words. This is the
+    // noisy path, so it now fires only when the category widening also came
+    // back empty - i.e. the query names no catalogued category at all.
+    if (result.rows.length === 0 && words.length > 0) {
       try {
         const wordConditions = words.map((_, i) => `(LOWER(p.name) LIKE $${i + 1} OR LOWER(p.brand) LIKE $${i + 1} OR LOWER(p.category) LIKE $${i + 1})`).join(' OR ');
         // SCA: category filter on the fallback path too. This is the path

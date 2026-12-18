@@ -1,0 +1,159 @@
+// src/utils/ingredientMatch.test.js
+const { coreNoun, variants, resolveIngredient } = require('./ingredientMatch');
+
+describe('coreNoun', () => {
+  test.each([
+    ['2 large eggs, beaten', 'eggs'],
+    ['1 cup whole milk', 'whole milk'],
+    ['3 cloves garlic, minced', 'garlic'],
+    ['1 lb ground beef', 'ground beef'],
+    ['fresh cilantro, chopped', 'cilantro'],
+    ['shredded cheddar cheese', 'cheddar cheese'],
+    ['1/2 cup unsalted butter, softened', 'unsalted butter'],
+    ['¼ tsp salt', 'salt'],
+    ['Lemon', 'lemon'],
+    ['2 tablespoons olive oil', 'olive oil'],
+  ])('%s -> %s', (raw, want) => {
+    expect(coreNoun(raw)).toBe(want);
+  });
+
+  test('keeps "ground", which names a different product', () => {
+    // Stripping it as a preparation sent "1 lb ground beef" to Chuck Roast.
+    expect(coreNoun('1 lb ground beef')).toContain('ground');
+  });
+
+  test('stops at the first clause, so prep notes do not become the noun', () => {
+    expect(coreNoun('butter, melted and cooled')).toBe('butter');
+    expect(coreNoun('onion (finely diced)')).toBe('onion');
+  });
+
+  test('empty and junk input yield an empty noun, never a wildcard', () => {
+    for (const v of ['', '   ', '2', '1/2 cup', null, undefined]) {
+      expect(coreNoun(v)).toBe('');
+    }
+  });
+});
+
+describe('variants', () => {
+  test.each([
+    ['lemon', 'lemons'],
+    ['eggs', 'egg'],
+    ['potatoes', 'potato'],
+    ['tomatoes', 'tomato'],
+    ['berries', 'berry'],
+    ['peaches', 'peach'],
+  ])('%s <-> %s', (a, b) => {
+    expect(variants(a)).toContain(b);
+    expect(variants(a)).toContain(a);
+  });
+
+  test('does not strip the s from a word that ends in ss', () => {
+    expect(variants('glass')).not.toContain('glas');
+  });
+
+  test('empty input gives no forms, so no query runs on a wildcard', () => {
+    expect(variants('')).toEqual([]);
+    expect(variants('   ')).toEqual([]);
+  });
+});
+
+describe('resolveIngredient', () => {
+  const fakeDb = (rows = []) => ({ query: jest.fn().mockResolvedValue({ rows }) });
+
+  test('returns null without querying when the noun is empty', async () => {
+    const db = fakeDb();
+    expect(await resolveIngredient(db, '2 cups')).toBeNull();
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  test('passes the singular and plural forms as the first parameter', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'lemon');
+    const [, params] = db.query.mock.calls[0];
+    expect(params[0]).toEqual(expect.arrayContaining(['lemon', 'lemons']));
+  });
+
+  test('builds a word-boundary pattern, not a substring one', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'butter');
+    const [, params] = db.query.mock.calls[0];
+    // \y...\y is what stops Buttermilk, Butterfly and Butterball matching.
+    expect(params[1]).toMatch(/^\\y\(/);
+    expect(params[1]).toContain('butter');
+  });
+
+  test('never orders by price descending', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'lemon');
+    const [sql] = db.query.mock.calls[0];
+    // The old query's ORDER BY p.price DESC is what served $6.98 Gatorade
+    // Lemon-Lime for "lemon" and $49.97 infant formula for "milk".
+    expect(sql).not.toMatch(/price\s+DESC/i);
+  });
+
+  test('filters age-restricted rows and VEPI is_not', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'lemon');
+    const [sql] = db.query.mock.calls[0];
+    expect(sql).toMatch(/is_age_restricted\s*=\s*FALSE/);
+    expect(sql).toContain("product_intel->'is_not'");
+  });
+
+  test('the category tier reads product_type, never product_subtype', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'garlic');
+    const [sql] = db.query.mock.calls[0];
+    // Strip SQL comments first: the tier-3 block explains in prose why it
+    // avoids product_subtype, and the word appears there harmlessly.
+    const code = sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+    const tier3 = code.slice(code.indexOf('THEN 2'), code.indexOf('THEN 3'));
+    expect(tier3).toContain('product_type');
+    // subtype holds the flavour: Ragu Simply Roasted Garlic is type
+    // "pasta sauce", subtype "roasted garlic". Matching subtype here served
+    // a jar of pasta sauce for "3 cloves garlic, minced".
+    expect(tier3).not.toContain('product_subtype');
+  });
+
+  test('minTier is bound so a caller can demand category agreement', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'lemon', { minTier: 3 });
+    const [, params] = db.query.mock.calls[0];
+    expect(params[4]).toBe(3);
+  });
+
+  test('defaults to accepting looser tiers when no minTier is given', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'lemon');
+    const [, params] = db.query.mock.calls[0];
+    expect(params[4]).toBe(5);
+  });
+
+  test('binds the head noun separately from the full noun', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'shredded cheddar cheese');
+    const [, params] = db.query.mock.calls[0];
+    expect(params[0]).toEqual(expect.arrayContaining(['cheddar cheese']));
+    expect(params[5]).toEqual(expect.arrayContaining(['cheese']));
+    expect(params[6]).toEqual(['cheddar', 'cheese']);
+  });
+
+  test('a single-word ingredient still gets head forms, for "Russet Potatoes"', async () => {
+    const db = fakeDb();
+    await resolveIngredient(db, 'potatoes');
+    const [, params] = db.query.mock.calls[0];
+    expect(params[5]).toEqual(expect.arrayContaining(['potatoes', 'potato']));
+  });
+
+  test('returns the row when one comes back', async () => {
+    const db = fakeDb([{ barcode: 'WMT-1', name: 'Fresh Lemons, 2 lb Bag', tier: 2 }]);
+    const r = await resolveIngredient(db, 'lemon');
+    expect(r.name).toBe('Fresh Lemons, 2 lb Bag');
+  });
+
+  test('returns null rather than a wrong product when nothing matches', async () => {
+    // Avi's rule: the ingredient has to be the exact ingredient. With no
+    // fresh garlic stocked, the row keeps the recipe's wording and no barcode.
+    const r = await resolveIngredient(fakeDb([]), '3 cloves garlic, minced');
+    expect(r).toBeNull();
+  });
+});

@@ -9,6 +9,7 @@ const { authenticate } = require('../middleware/auth');
 const predictionService = require('../services/predictionService');
 const recipeImageCache = require('../services/recipeImageCache');
 const { formatScopeSql } = require('../utils/marketScope');
+const { resolveIngredient } = require('../utils/ingredientMatch');
 
 const router = express.Router();
 
@@ -765,20 +766,28 @@ Important rules:
           const itemName = items[i].item || items[i].name || '';
           if (!itemName) continue;
 
-          // Search products table for a match
-          const match = await query(
-            `SELECT p.barcode, p.name, p.brand, p.price, p.image_url
-             FROM products p
-             WHERE LOWER(p.name) LIKE $1
-               AND p.is_age_restricted = FALSE
-             ORDER BY p.price DESC
-             LIMIT 1`,
-            [`%${itemName.toLowerCase()}%`]
+          // Resolve to a real catalogue product. This replaced a substring
+          // LIKE whose tie-break was ORDER BY price DESC, which reliably
+          // picked the most expensive thing merely containing the word:
+          // "lemon" -> $6.98 Gatorade Lemon-Lime, "butter" -> $8.05
+          // Butterball Turkey Drumsticks. minTier 3 demands that the
+          // catalogue agree on WHAT the product is, so an ingredient we do
+          // not stock resolves to nothing and the row keeps the recipe's own
+          // wording rather than a confident wrong answer.
+          const matched = await resolveIngredient(
+            { query },
+            itemName,
+            { storeId: refStoreId || null, minTier: 3 },
           );
 
-          if (match.rows.length > 0) {
-            const prod = match.rows[0];
-            let bestPrice = parseFloat(prod.price) || 0;
+          if (matched) {
+            const prod = matched;
+            // products.price is 0 for most rows - global prices are
+            // deliberately never written (see the import Readme). The store
+            // price the matcher carried back is the real one; fall back to
+            // the catalogue figure only when there is no store price.
+            let bestPrice = parseFloat(prod.store_price) || parseFloat(prod.price) || 0;
+            if (parseFloat(prod.store_price) > 0) items[i].priceSource = 'store';
 
             // Check market price if location available
             if (userLat && userLng && prod.barcode) {
@@ -808,7 +817,7 @@ Important rules:
 
             if (bestPrice > 0) {
               items[i].price = bestPrice;
-              items[i].priceSource = 'database';
+              items[i].priceSource = items[i].priceSource || 'database';
             }
             if (prod.brand) items[i].brand = prod.brand;
             // Carry the identity of the product we just matched, not only
@@ -973,15 +982,17 @@ router.post('/price-items', async (req, res) => {
       for (let i = 0; i < result.length; i++) {
         const item = result[i];
         if (!item.barcode && item.name) {
-          // Search products table for a name match
-          const match = await query(
-            `SELECT barcode, name, price, ingredients, allergens, dietary_tags FROM products 
-             WHERE barcode IS NOT NULL
-               AND LOWER(name) LIKE $1
-               AND is_age_restricted = FALSE
-             ORDER BY updated_at DESC LIMIT 1`,
-            [`%${item.name.toLowerCase()}%`]
+          // Same resolver as generate-list. This was a substring LIKE whose
+          // tie-break was ORDER BY updated_at DESC - "lemon" took whichever
+          // lemon-flavoured thing was touched last. The barcode it assigns
+          // drives allergens and the detail screen, so a wrong match here is
+          // not cosmetic.
+          const matched = await resolveIngredient(
+            { query },
+            item.name,
+            { minTier: 3 },
           );
+          const match = { rows: matched && matched.barcode ? [matched] : [] };
           if (match.rows.length > 0) {
             item.barcode = match.rows[0].barcode;
             if (match.rows[0].price && parseFloat(match.rows[0].price) > 0) {

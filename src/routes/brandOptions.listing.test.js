@@ -181,10 +181,10 @@ describe('every query path joins the listing table', () => {
   test('three SELECTs reference pl. and three define it', () => {
     const refs = (handler.match(/\bpl\.[a-z_]+/g) || []).length;
     const defs = (handler.match(/\)\s*pl\s+ON\s+true/g) || []).length;
-    // 4 columns x 3 paths. It was 5 until aisle stopped coming from the
-    // listing table - see the next test for why.
-    expect(refs).toBeGreaterThanOrEqual(12);
-    expect(defs).toBe(3);
+    // 4 columns x 4 paths: the three original query shapes plus the category
+    // widening that answers "which other brands of this?".
+    expect(refs).toBeGreaterThanOrEqual(16);
+    expect(defs).toBe(4);
   });
 
   test('aisle never comes from the listing table', () => {
@@ -201,7 +201,7 @@ describe('every query path joins the listing table', () => {
 
   test('the lateral is bounded to one listing row per product', () => {
     const laterals = handler.split(/FROM product_listings/).slice(1);
-    expect(laterals.length).toBe(3);
+    expect(laterals.length).toBe(4);
     for (const l of laterals) {
       expect(l.slice(0, 200)).toMatch(/LIMIT 1/);
       expect(l.slice(0, 200)).toMatch(/ORDER BY observed_date DESC/);

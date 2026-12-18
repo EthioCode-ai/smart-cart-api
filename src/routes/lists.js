@@ -8,7 +8,7 @@ const { query, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
 const { generateShareCode } = require('../utils/helpers');
 const allergenOverrideService = require('../services/allergenOverrideService');
-const { listItemSelect, mapListItem } = require('../utils/listItems');
+const { listItemSelect, mapListItem, attachResolvedProducts } = require('../utils/listItems');
 
 const router = express.Router();
 
@@ -59,6 +59,10 @@ router.get('/', async (req, res) => {
       }
       itemsByListId[item.list_id].push(mapListItem(item));
     }
+
+    // Typed rows carry no barcode, so the app cannot open them. Resolve the
+    // names once for the whole payload before grouping.
+    await attachResolvedProducts({ query }, Object.values(itemsByListId).flat(), { storeId: storeId || null });
 
     // 4. Merge items into lists
     const lists = listRows.map(row => {
@@ -156,6 +160,7 @@ router.get('/:id', async (req, res) => {
     );
 
     const items = itemsResult.rows.map(mapListItem);
+    await attachResolvedProducts({ query }, items, { storeId: storeId || null });
 
     // Calculate totals
     const totalCost = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
