@@ -653,7 +653,13 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         SELECT DISTINCT ON (p.id)
           p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel,
           p.department, p.subcategory, p.product_type,
-          pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
+          pl.rating, pl.review_count, pl.snap_eligible, pl.inventory_status,
+          -- AISLE IS STORE-SPECIFIC. product_listings holds one listing per
+          -- barcode, all scraped at store 100; its aisle agrees with #100 on
+          -- all 228 rows and disagrees with Neighborhood Market #2686 on 173
+          -- of 197. Prefer the aisle observed at the store the caller named
+          -- and fall back to nothing - a wrong aisle is worse than no aisle.
+          sp_store.aisle_number AS aisle,
           COALESCE(sp_store.price, sp_any.price, p.price) AS price,
           COALESCE(sp_store.regular_price, sp_any.regular_price) AS regular_price,
           COALESCE(sp_store.unit_price, sp_any.unit_price) AS unit_price,
@@ -703,7 +709,12 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         SELECT DISTINCT ON (p.id)
           p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel,
           p.department, p.subcategory, p.product_type,
-          pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
+          pl.rating, pl.review_count, pl.snap_eligible, pl.inventory_status,
+          -- No store named, so no aisle. product_listings' aisle is store
+          -- 100's and would be wrong at any other store; until 2686 was
+          -- loaded #100 was the only priced store, which is why serving it
+          -- unconditionally looked correct. See the storeId branch above.
+          NULL::varchar AS aisle,
           COALESCE(sp.price, p.price) AS price,
           sp.regular_price,
           sp.unit_price,
@@ -759,7 +770,9 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
              NULL as regular_price, p.unit_price, p.unit_price_uom,
              p.unit_price AS product_unit_price, p.unit_price_uom AS product_unit_price_uom,
              p.department, p.subcategory, p.product_type,
-             pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
+             pl.rating, pl.review_count, pl.snap_eligible, pl.inventory_status,
+             -- see above: an aisle without a store is a guess
+             NULL::varchar AS aisle,
              'product' as price_source
            FROM products p
            LEFT JOIN LATERAL (

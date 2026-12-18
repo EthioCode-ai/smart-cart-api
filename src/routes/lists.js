@@ -8,6 +8,7 @@ const { query, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
 const { generateShareCode } = require('../utils/helpers');
 const allergenOverrideService = require('../services/allergenOverrideService');
+const { listItemSelect, mapListItem } = require('../utils/listItems');
 
 const router = express.Router();
 
@@ -41,13 +42,13 @@ router.get('/', async (req, res) => {
 
     // 2. Fetch all items for all of these lists in one query
     const listIds = listRows.map(l => l.id);
+    // storeId is optional; it decides which store's aisle an item shows.
+    const { storeId } = req.query;
     const itemsResult = await query(
-      `SELECT li.*, u.name as added_by_name
-       FROM list_items li
-       LEFT JOIN users u ON li.added_by = u.id
+      `${listItemSelect(2)}
        WHERE li.list_id = ANY($1)
        ORDER BY li.department, li.created_at`,
-      [listIds]
+      [listIds, storeId || null]
     );
 
     // 3. Group items by list_id
@@ -56,21 +57,7 @@ router.get('/', async (req, res) => {
       if (!itemsByListId[item.list_id]) {
         itemsByListId[item.list_id] = [];
       }
-      itemsByListId[item.list_id].push({
-        id: item.id,
-        name: item.name,
-        price: parseFloat(item.price) || 0,
-        quantity: item.quantity || 1,
-        unit: item.unit || null,
-        department: item.department,
-        category: item.department,
-        checked: item.checked || false,
-        notes: item.notes || '',
-        imageUrl: item.image_url || null,
-        addedBy: item.added_by,
-        addedByName: item.added_by_name,
-        createdAt: item.created_at,
-      });
+      itemsByListId[item.list_id].push(mapListItem(item));
     }
 
     // 4. Merge items into lists
@@ -160,35 +147,15 @@ router.get('/:id', async (req, res) => {
     const list = listResult.rows[0];
 
     // Get items
+    const { storeId } = req.query;
     const itemsResult = await query(
-      `SELECT li.*, u.name as added_by_name
-       FROM list_items li
-       LEFT JOIN users u ON li.added_by = u.id
+      `${listItemSelect(2)}
        WHERE li.list_id = $1
        ORDER BY li.department, li.created_at`,
-      [req.params.id]
+      [req.params.id, storeId || null]
     );
 
-    const items = itemsResult.rows.map(item => ({
-      id: item.id,
-      name: item.name,
-      brand: item.brand || null,
-      price: parseFloat(item.price) || 0,
-      quantity: parseFloat(item.quantity) || 1,
-      unit: item.unit || null,
-      department: item.department,
-      category: item.department,
-      checked: item.checked,
-      notes: item.notes || '',
-      barcode: item.barcode || null,
-      imageUrl: item.image_url || null,
-      weightValue: item.weight_value ? parseFloat(item.weight_value) : null,
-      weightUnit: item.weight_unit || null,
-      pricePerUnit: item.price_per_unit ? parseFloat(item.price_per_unit) : null,
-      addedBy: item.added_by,
-      addedByName: item.added_by_name,
-      createdAt: item.created_at,
-    }));
+    const items = itemsResult.rows.map(mapListItem);
 
     // Calculate totals
     const totalCost = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);

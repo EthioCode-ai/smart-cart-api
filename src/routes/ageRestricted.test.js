@@ -54,6 +54,20 @@ function sqlBlocks(source) {
 
 const GUARD = /is_age_restricted\s*=\s*FALSE/i;
 
+// Staff-facing, and it MUST show alcohol. admin.js is the moat's quarantine
+// review queue: a human decides whether a pending price is real, and alcohol
+// prices are tracked on purpose. Hiding the product's name there would leave
+// the reviewer judging a bare number.
+const STAFF_FILES = ['routes/admin.js'];
+
+// Enrichment workers deliberately read age-restricted rows; see the second
+// describe block. Named here so the coverage test can exempt them.
+const WORKER_FILES = [
+  'services/categorizationWorker.js',
+  'services/visionIntelWorker.js',
+  'services/allergenOverrideService.js',
+];
+
 describe('every user-facing query that reads products filters age-restricted rows', () => {
   const CASES = [
     ['routes/stores.js', 'FROM store_prices sp', 2,
@@ -62,8 +76,12 @@ describe('every user-facing query that reads products filters age-restricted row
       'by-barcode, lookup, three brand-options variants, the vision fuzzy match and detail'],
     ['routes/ai.js', 'FROM products', 2,
       'generate-list and price-items both name-match against products'],
-    ['services/recommendationService.js', 'FROM products p', 3,
-      'exact, fuzzy and unit-price reference lookups'],
+    ['services/recommendationService.js', 'FROM products p', 4,
+      'exact, fuzzy and unit-price reference lookups, plus the Tier 2 barcode join'],
+    ['utils/listItems.js', 'JOIN products p', 1,
+      'the Lists tab enriches each item from the catalogue'],
+    ['services/predictionService.js', 'FROM products', 1,
+      'the price fallback name-matches the catalogue'],
   ];
 
   test.each(CASES)('%s has %s guards', (file, _needle, expected) => {
@@ -71,11 +89,35 @@ describe('every user-facing query that reads products filters age-restricted row
     expect(guards).toBe(expected);
   });
 
+  // A products row can enter a query by JOIN as readily as by FROM. Matching
+  // only FROM is how recommendationService's Tier 2 barcode lookup - a plain
+  // `LEFT JOIN products p ON p.barcode = sp.barcode` - sat unguarded without
+  // failing anything.
+  const READS_PRODUCTS = /(FROM|JOIN)\s+products\b/i;
+
   test.each(CASES)('%s: no products SELECT is left unguarded', (file) => {
     const unguarded = sqlBlocks(read(file))
-      .filter((sql) => /FROM\s+products/i.test(sql))
+      .filter((sql) => READS_PRODUCTS.test(sql))
       .filter((sql) => !GUARD.test(sql));
     expect(unguarded).toEqual([]);
+  });
+
+  test('every user-facing file that reads products is in CASES', () => {
+    // Guards are only as good as this list. A new route that joins products
+    // and is never added here would be audited by nothing at all.
+    const fs2 = require('fs');
+    const covered = new Set(CASES.map(([f]) => f));
+    const missing = [];
+    for (const dir of ['routes', 'services', 'utils']) {
+      for (const name of fs2.readdirSync(path.join(SRC, dir))) {
+        if (!name.endsWith('.js') || name.includes('.test.')) continue;
+        const rel = `${dir}/${name}`;
+        if (covered.has(rel) || WORKER_FILES.includes(rel) || STAFF_FILES.includes(rel)) continue;
+        const blocks = sqlBlocks(read(rel)).filter((sql) => READS_PRODUCTS.test(sql));
+        if (blocks.length > 0) missing.push(rel);
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });
 
@@ -83,11 +125,7 @@ describe('background workers deliberately do NOT filter', () => {
   // These enrich the catalogue. Skipping age-restricted rows would leave
   // alcohol permanently un-categorised and un-fingerprinted, which is worse:
   // the data would rot instead of being quietly maintained.
-  const WORKERS = [
-    'services/categorizationWorker.js',
-    'services/visionIntelWorker.js',
-    'services/allergenOverrideService.js',
-  ];
+  const WORKERS = WORKER_FILES;
   test.each(WORKERS)('%s does not filter on is_age_restricted', (file) => {
     expect(read(file)).not.toMatch(/is_age_restricted/);
   });

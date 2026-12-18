@@ -181,8 +181,22 @@ describe('every query path joins the listing table', () => {
   test('three SELECTs reference pl. and three define it', () => {
     const refs = (handler.match(/\bpl\.[a-z_]+/g) || []).length;
     const defs = (handler.match(/\)\s*pl\s+ON\s+true/g) || []).length;
-    expect(refs).toBeGreaterThanOrEqual(15); // 5 columns x 3 paths
+    // 4 columns x 3 paths. It was 5 until aisle stopped coming from the
+    // listing table - see the next test for why.
+    expect(refs).toBeGreaterThanOrEqual(12);
     expect(defs).toBe(3);
+  });
+
+  test('aisle never comes from the listing table', () => {
+    // product_listings holds one listing per barcode, all 230 scraped at
+    // retailer_store_id '100'. Its aisle matches Supercenter #100 on all 228
+    // rows and disagrees with Neighborhood Market #2686 on 173 of 197, so
+    // serving it would misdirect a #2686 shopper almost nine times in ten.
+    // The storeId path uses the aisle observed at that store; the two paths
+    // with no store return none, because an aisle without a store is a guess.
+    expect(handler).not.toMatch(/\bpl\.aisle\b/);
+    expect(handler).toContain('sp_store.aisle_number AS aisle');
+    expect((handler.match(/NULL::varchar AS aisle/g) || []).length).toBe(2);
   });
 
   test('the lateral is bounded to one listing row per product', () => {

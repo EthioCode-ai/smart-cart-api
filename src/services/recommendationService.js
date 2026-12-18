@@ -258,7 +258,9 @@ async function matchItemAtStore({ item, storeId, referenceUnitPrice = null }) {
       `SELECT sp.price, sp.unit_price, sp.confidence, sp.updated_at,
               p.name AS product_name
          FROM store_prices sp
-         LEFT JOIN products p ON p.barcode = sp.barcode
+         LEFT JOIN products p
+           ON p.barcode = sp.barcode
+          AND p.is_age_restricted = FALSE
         WHERE sp.barcode = $1
           AND sp.store_id = $2
           AND sp.price > 0

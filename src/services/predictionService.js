@@ -122,6 +122,7 @@ async function fetchPriceForRow(row) {
   const productResult = await query(
     `SELECT price FROM products
       WHERE LOWER(name) LIKE $1 AND price > 0
+        AND is_age_restricted = FALSE
       ORDER BY updated_at DESC LIMIT 1`,
     [`%${(row.name || '').toLowerCase()}%`]
   );
