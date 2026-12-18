@@ -132,3 +132,21 @@ describe('resolveProductKey', () => {
       .toBe('036000291452');
   });
 });
+
+describe('synthetic keys from every catalogue source', () => {
+  // One prefix per source. A key the server accepts but the client's mirror in
+  // src/utils/barcode.js rejects produces an untappable row with no chevron -
+  // 349 Whole Foods products were in that state, 221 with image galleries.
+  test.each([
+    ['WMT-10450119', true, 'Walmart item id'],
+    ['WFM-B000QCNRJI', true, 'Whole Foods ASIN'],
+    ['TGT-12925351', true, 'Target TCIN fallback'],
+    ['SCAN-fdc4addd2bbefd8e', true, 'name hash'],
+    ['044000032197', true, 'real UPC-A'],
+    ['WFM-', false, 'prefix with no id'],
+    ['WFM-abc def', false, 'id with a space'],
+    ['https://wfm.co/q/abc', false, 'shelf-tag link'],
+  ])('%s -> %s (%s)', (value, want) => {
+    expect(isUsableBarcode(value)).toBe(want);
+  });
+});

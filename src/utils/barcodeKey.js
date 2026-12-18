@@ -28,9 +28,18 @@ const crypto = require('crypto');
 // are a legitimate stable identity for an apple.
 const BARCODE_LENGTHS = new Set([4, 5, 8, 12, 13, 14]);
 
-// Keys this system mints itself. WMT- comes from the import bundles, SCAN-
-// from deriveScanKey below.
-const SYNTHETIC_PREFIX = /^(WMT|SCAN)-/;
+// Keys this system mints itself, one prefix per source of truth:
+//   WMT-  Walmart import bundles (item id)
+//   WFM-  Whole Foods import bundles (ASIN; its readme is explicit that the
+//         ASIN must not be read as a UPC, so it can only ever be synthetic)
+//   TGT-  Target fallback. Target supplies real GTINs and is keyed on those,
+//         so this is here for a drop that arrives without one.
+//   SCAN- from deriveScanKey below
+// Adding a prefix here without adding it to the client's mirror in
+// src/utils/barcode.js makes those products silently untappable: the row
+// renders with no chevron and the detail screen is unreachable. That is what
+// happened to 349 Whole Foods products, 221 of them with image galleries.
+const SYNTHETIC_PREFIX = /^(WMT|WFM|TGT|SCAN)-/;
 
 /**
  * True when `value` can serve as a product identity.
@@ -44,7 +53,7 @@ function isUsableBarcode(value) {
   if (!s) return false;
 
   // Keys we minted. Trust the shape, not the content.
-  if (SYNTHETIC_PREFIX.test(s)) return /^(WMT|SCAN)-[A-Za-z0-9]+$/.test(s);
+  if (SYNTHETIC_PREFIX.test(s)) return /^(WMT|WFM|TGT|SCAN)-[A-Za-z0-9]+$/.test(s);
 
   // Anything resembling a link is a capture artefact, never an identity.
   if (/(^https?:|^www\.|\.co\/|\.com|\.net|\.org|\/q\/)/i.test(s)) return false;
