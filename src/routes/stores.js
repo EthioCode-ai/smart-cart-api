@@ -5,6 +5,7 @@
 const express = require('express');
 const { query, successResponse, errorResponse } = require('../models/db');
 const { resolveUnitPrice } = require('../utils/unitPrice');
+const { deriveStoreFormat } = require('../utils/storeFormat');
 const { authenticate, optionalAuth } = require('../middleware/auth');
 const router = express.Router();
 
@@ -156,16 +157,24 @@ const cacheGoogleStores = async (stores) => {
   for (const store of stores) {
     try {
       await query(
-        `INSERT INTO stores (name, address, latitude, longitude, rating, photo_reference, google_place_id, is_open, features)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        // chain/store_format must be set here, not left to a later backfill:
+        // stores.format_key is generated from them, and a NULL format_key is
+        // treated as unscoped, so a discovered store would pool its market
+        // prices with every other chain in the zone.
+        `INSERT INTO stores (name, address, latitude, longitude, rating, photo_reference, google_place_id, is_open, features, chain, store_format)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (google_place_id) DO UPDATE SET
            rating = EXCLUDED.rating,
            is_open = EXCLUDED.is_open,
+           chain = COALESCE(stores.chain, EXCLUDED.chain),
+           store_format = COALESCE(stores.store_format, EXCLUDED.store_format),
            updated_at = NOW()`,
         [
           store.name, store.address, store.latitude, store.longitude,
           store.rating, store.photoReference, store.googlePlaceId,
           store.isOpen, store.features || [],
+          deriveStoreFormat(store.name).chain,
+          deriveStoreFormat(store.name).storeFormat,
         ]
       );
     } catch (err) {
@@ -195,7 +204,74 @@ router.get('/nearby', optionalAuth, async (req, res) => {
     if (googleStores.length > 0) {
       // Cache in background for offline fallback — don't block response
       cacheGoogleStores(googleStores).catch(() => {});
-      return successResponse(res, { stores: googleStores, source: 'google_places' });
+
+      // ── Give the client OUR id wherever we know the place ──
+      // This used to return `google_<place_id>` for every row. The client
+      // cannot send that as a storeId - it is not a UUID - so nothing
+      // downstream could be scoped to a store: prices fell back to the
+      // 80.5 km zone, aisle badges never appeared, and the chain+format
+      // scoping never engaged. 142 of 146 stores already carry a
+      // google_place_id, so almost every row can be resolved here.
+      //
+      // Stores we hold but Google did not return are appended, because a store
+      // we have prices for must be selectable whether or not Places lists it.
+      let merged = googleStores;
+      let source = 'google_places';
+      try {
+        const placeIds = googleStores.map((s) => s.googlePlaceId).filter(Boolean);
+        const known = await query(
+          `SELECT *,
+             (6371 * acos(LEAST(1.0, cos(radians($1)) * cos(radians(latitude)) *
+              cos(radians(longitude) - radians($2)) +
+              sin(radians($1)) * sin(radians(latitude))))) AS distance,
+             (SELECT count(*)::int FROM store_prices sp WHERE sp.store_id = stores.id) AS price_count
+            FROM stores
+           WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+             AND (google_place_id = ANY($4::text[])
+                  OR (6371 * acos(LEAST(1.0, cos(radians($1)) * cos(radians(latitude)) *
+                       cos(radians(longitude) - radians($2)) +
+                       sin(radians($1)) * sin(radians(latitude))))) < $3)`,
+          [latitude, longitude, radiusKm, placeIds.length ? placeIds : ['']],
+        );
+
+        const byPlaceId = new Map(
+          known.rows.filter((r) => r.google_place_id).map((r) => [r.google_place_id, r]),
+        );
+        const used = new Set();
+
+        merged = googleStores.map((g) => {
+          const row = g.googlePlaceId ? byPlaceId.get(g.googlePlaceId) : null;
+          if (!row) return g;
+          used.add(row.id);
+          // Our id and stored fields win; Google's live signals are layered on.
+          return {
+            ...g,
+            id: row.id,
+            dbId: row.id,
+            priceCount: row.price_count,
+            isFavorite: g.isFavorite || row.is_favorite || false,
+            favoriteNote: row.favorite_note ?? g.favoriteNote,
+          };
+        });
+
+        const missed = known.rows
+          .filter((r) => !used.has(r.id) && parseFloat(r.distance) < radiusKm)
+          .map((r) => ({
+            ...formatStore(r),
+            dbId: r.id,
+            priceCount: r.price_count,
+            distance: Math.round(parseFloat(r.distance) * 100) / 100,
+          }));
+        if (missed.length > 0) {
+          merged = [...merged, ...missed];
+          source = 'google_places+database';
+        }
+      } catch (mergeErr) {
+        // A merge failure must not cost the user their store list.
+        console.error('Nearby store id-merge error:', mergeErr.message);
+      }
+
+      return successResponse(res, { stores: merged, source });
     }
 
     // Fallback: local DB only when Google returns nothing (no API key, network issue, etc.)
