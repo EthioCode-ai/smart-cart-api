@@ -15,6 +15,13 @@
 // on the matching zone row. Two concurrent scanners against the same zone
 // will serialize; the second sees the first's update inside its own txn.
 //
+// Scope: a zone is (same market) AND (same chain+format). The 80.5 km radius
+// carries the first half; stores.format_key, stamped onto every row by
+// 2026_12_market_price_store_scope.sql, carries the second. Without it a
+// Supercenter scan silently re-prices the Neighborhood Market 3.2 km away.
+// A caller with no storeId cannot be scoped and writes format_key NULL - see
+// src/utils/marketScope.js for how those legacy/unplaceable rows are read.
+//
 // Invariant: this module never sweeps existing rows. Flipping
 // MIN_CORROBORATING_SCANS in the validator only affects future writes —
 // rows already promoted under N=1 stay promoted. Do NOT add a re-validation
@@ -50,6 +57,9 @@ const haversineKm = (latIdx, lngIdx) => `
  * @param {number} payload.latitude          - scanner's current location
  * @param {number} payload.longitude
  * @param {string} [payload.source]
+ * @param {string} [payload.storeId]         - store the scan was taken in; scopes
+ *                                             the zone to that chain+format. Null
+ *                                             leaves the write unscoped.
  * @param {string} [payload.scannedBy]       - user UUID, may be null for anon
  * @param {number} [payload.confidence]      - 0-1 from GPT Vision; required for camera sources
  *
@@ -69,7 +79,13 @@ async function writeMarketPrice(payload) {
   }
 
   return transaction(async (client) => {
-    const existing = await findZoneForUpdate(client, payload);
+    // Resolve once and thread it through: the zone lookup, the corroboration
+    // partner search and both inserts must all agree on the scope, or a scan
+    // could update a zone it is not allowed to read.
+    const formatKey = await resolveFormatKey(client, payload.storeId);
+    const scoped = { ...payload, formatKey };
+
+    const existing = await findZoneForUpdate(client, scoped);
 
     const validation = validatePriceWrite({
       barcode,
@@ -88,9 +104,9 @@ async function writeMarketPrice(payload) {
       // Awaiting-corroboration writes look for a partner; low-confidence ones don't
       // (two uncertain reads don't make either correct).
       if (validation.reason === 'awaiting_corroboration') {
-        const partner = await findPendingPartner(client, payload);
+        const partner = await findPendingPartner(client, scoped);
         if (partner) {
-          const result = await applyAcceptedWrite(client, payload, existing, 'promoted_from_pending');
+          const result = await applyAcceptedWrite(client, scoped, existing, 'promoted_from_pending');
           await client.query('DELETE FROM market_prices_pending WHERE id = $1', [partner.id]);
           console.warn(`[marketPriceWriter] PROMOTED barcode=${barcode} price=${price} partnerId=${partner.id}`);
           return {
@@ -101,13 +117,13 @@ async function writeMarketPrice(payload) {
           };
         }
       }
-      const pendingId = await insertPending(client, payload, existing?.id, validation.reason);
+      const pendingId = await insertPending(client, scoped, existing?.id, validation.reason);
       console.warn(`[marketPriceWriter] QUARANTINE barcode=${barcode} price=${price} reason=${validation.reason} pendingId=${pendingId}`);
       return { decision: 'quarantine', reason: validation.reason, pendingId };
     }
 
     // accept
-    const result = await applyAcceptedWrite(client, payload, existing, existing ? 'update' : 'insert');
+    const result = await applyAcceptedWrite(client, scoped, existing, existing ? 'update' : 'insert');
     return { decision: 'accept', reason: 'ok', marketPriceId: result.marketPriceId };
   });
 }
@@ -116,16 +132,30 @@ async function writeMarketPrice(payload) {
 
 const isFiniteNumber = (n) => typeof n === 'number' && Number.isFinite(n);
 
-async function findZoneForUpdate(client, { barcode, latitude, longitude }) {
+// A store's chain+format, or null when the caller gave no store (or gave one
+// that no longer exists). Null means "cannot be scoped", not "matches all":
+// the write lands with format_key NULL and is readable by every format, which
+// is exactly how it behaved before this column existed.
+async function resolveFormatKey(client, storeId) {
+  if (!storeId) return null;
+  const r = await client.query('SELECT format_key FROM stores WHERE id = $1', [storeId]);
+  return r.rows[0]?.format_key ?? null;
+}
+
+async function findZoneForUpdate(client, { barcode, latitude, longitude, formatKey }) {
+  // $5 scopes to chain+format. An unscoped caller (formatKey NULL) keeps the
+  // old zone-only behaviour; a scoped one may only touch its own format's zone
+  // or a legacy row that has no format yet.
   const sql = `
     SELECT id, price, scan_count, anchor_latitude, anchor_longitude
       FROM market_prices
      WHERE barcode = $1
        AND ${haversineKm(2, 3)} < $4
+       AND ($5::varchar IS NULL OR format_key IS NULL OR format_key = $5)
      ORDER BY ${haversineKm(2, 3)} ASC
      LIMIT 1
      FOR UPDATE`;
-  const result = await client.query(sql, [barcode, latitude, longitude, ZONE_RADIUS_KM]);
+  const result = await client.query(sql, [barcode, latitude, longitude, ZONE_RADIUS_KM, formatKey ?? null]);
   if (result.rows.length === 0) return null;
   const row = result.rows[0];
   return {
@@ -138,7 +168,7 @@ async function findZoneForUpdate(client, { barcode, latitude, longitude }) {
 }
 
 async function findPendingPartner(client, payload) {
-  const { barcode, price, scannedBy } = payload;
+  const { barcode, price, scannedBy, formatKey } = payload;
   // Same barcode, similar price, recent, NOT same logged-in user.
   // Anonymous (NULL scanned_by) can corroborate anyone.
   //
@@ -156,6 +186,9 @@ async function findPendingPartner(client, payload) {
        AND ABS(price - $2) / $2 <= $3
        AND created_at > NOW() - INTERVAL '${DEFAULTS.corroborationFreshnessHours} hours'
        AND (scanned_by IS NULL OR $4::uuid IS NULL OR scanned_by != $4::uuid)
+       -- A scan at a Supercenter is not corroboration for a Neighborhood
+       -- Market: same item, same zone, legitimately different shelf price.
+       AND ($5::varchar IS NULL OR format_key IS NULL OR format_key = $5)
      ORDER BY created_at DESC
      LIMIT 1
      FOR UPDATE`;
@@ -164,6 +197,7 @@ async function findPendingPartner(client, payload) {
     price,
     CORROBORATION_PRICE_TOLERANCE,
     scannedBy || null,
+    formatKey ?? null,
   ]);
   return result.rows[0] || null;
 }
@@ -171,7 +205,7 @@ async function findPendingPartner(client, payload) {
 async function applyAcceptedWrite(client, payload, existing, eventType) {
   const {
     barcode, price, unitPrice, regularPrice,
-    latitude, longitude, source, scannedBy, confidence,
+    latitude, longitude, source, scannedBy, confidence, formatKey,
   } = payload;
 
   if (existing) {
@@ -216,17 +250,17 @@ async function applyAcceptedWrite(client, payload, existing, eventType) {
         anchor_latitude, anchor_longitude,
         scan_count, confidence_avg,
         first_scanned_at, last_scanned_at,
-        source, scanned_by)
+        source, scanned_by, format_key)
      VALUES ($1, $2, $3, $4,
              $5, $6,
              $5, $6,
              1, $7,
              NOW(), NOW(),
-             $8, $9)
+             $8, $9, $10)
      RETURNING id`,
     [barcode, price, unitPrice || null, regularPrice || null,
      latitude, longitude,
-     confidence ?? null, source || null, scannedBy || null]
+     confidence ?? null, source || null, scannedBy || null, formatKey ?? null]
   );
   const newId = insertResult.rows[0].id;
   await insertHistory(client, {
@@ -242,20 +276,20 @@ async function applyAcceptedWrite(client, payload, existing, eventType) {
 async function insertPending(client, payload, existingMarketPriceId, reason) {
   const {
     barcode, price, unitPrice, regularPrice,
-    latitude, longitude, source, scannedBy, confidence,
+    latitude, longitude, source, scannedBy, confidence, formatKey,
   } = payload;
   const result = await client.query(
     `INSERT INTO market_prices_pending
        (barcode, price, unit_price, regular_price,
         latitude, longitude,
         source, scanned_by, confidence,
-        quarantine_reason, existing_market_price_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        quarantine_reason, existing_market_price_id, format_key)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      RETURNING id`,
     [barcode, price, unitPrice || null, regularPrice || null,
      latitude, longitude,
      source || null, scannedBy || null, confidence ?? null,
-     reason, existingMarketPriceId || null]
+     reason, existingMarketPriceId || null, formatKey ?? null]
   );
   return result.rows[0].id;
 }

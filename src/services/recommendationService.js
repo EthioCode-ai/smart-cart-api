@@ -51,6 +51,7 @@
 
 const { query } = require('../models/db');
 const driveTimeService = require('./driveTimeService');
+const { formatScopeSql } = require('../utils/marketScope');
 
 // ── Constants ──────────────────────────────────────────────
 const DEFAULT_RADIUS_KM = 8;
@@ -292,15 +293,19 @@ async function matchItemAtStore({ item, storeId, referenceUnitPrice = null }) {
        FROM products p
        JOIN store_prices sp
          ON sp.barcode = p.barcode AND sp.store_id = $1
+       -- Scoped to this store's chain+format. scan_count is a corroboration
+       -- signal, and a price corroborated 50 times at the Supercenter says
+       -- nothing about the Neighborhood Market's shelf.
        LEFT JOIN market_prices mp
          ON mp.barcode = p.barcode
+        AND ${formatScopeSql(4, 'mp.format_key')}
       WHERE similarity(LOWER(p.name), $2) > $3
         AND p.is_age_restricted = FALSE
         AND sp.price > 0
         AND sp.updated_at > NOW() - INTERVAL '${STALENESS_DAYS} days'
       ORDER BY sim DESC, sp.confidence DESC NULLS LAST
       LIMIT 10`,
-    [storeId, lname, TRIGRAM_THRESHOLD]
+    [storeId, lname, TRIGRAM_THRESHOLD, storeId || null]
   );
   if (t3.rows.length === 0) return { matched: false };
 

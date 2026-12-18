@@ -6,6 +6,7 @@ const express = require('express');
 const { query, successResponse, errorResponse } = require('../models/db');
 const { optionalAuth, authenticate } = require('../middleware/auth');
 const { writeMarketPrice } = require('../services/marketPriceWriter');
+const { formatScopeSql } = require('../utils/marketScope');
 const { validatePriceWrite } = require('../utils/priceValidator');
 const { awardPoints, POINT_VALUES } = require('../services/pointsService');
 const fraudDetector = require('../services/fraudDetector');
@@ -80,7 +81,9 @@ const mapCategory = (categories) => {
 // Local DB-only barcode lookup (no external APIs)
 router.get('/by-barcode', optionalAuth, async (req, res) => {
   try {
-    const { barcode, lat, lng } = req.query;
+    // storeId is optional and additive: with it the market price is scoped to
+    // that store's chain+format, without it the lookup stays zone-only.
+    const { barcode, lat, lng, storeId } = req.query;
     if (!barcode) {
       return errorResponse(res, 400, 'Barcode is required');
     }
@@ -126,9 +129,10 @@ router.get('/by-barcode', optionalAuth, async (req, res) => {
                cos(radians(COALESCE(anchor_longitude, longitude)) - radians($3)) +
                sin(radians($2)) * sin(radians(COALESCE(anchor_latitude, latitude)))
              )) < 80.5
+             AND ${formatScopeSql(4)}
            ORDER BY distance_km
            LIMIT 1`,
-          [barcode, parseFloat(lat), parseFloat(lng)]
+          [barcode, parseFloat(lat), parseFloat(lng), storeId || null]
         );
         if (mpResult.rows.length > 0) {
           marketPrice = {
@@ -832,12 +836,13 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
                  cos(radians(COALESCE(anchor_longitude, longitude)) - radians($3)) +
                  sin(radians($2)) * sin(radians(COALESCE(anchor_latitude, latitude)))
                )) < 80.5
+               AND ${formatScopeSql(4)}
              ORDER BY barcode, (6371 * acos(
                  cos(radians($2)) * cos(radians(COALESCE(anchor_latitude, latitude))) *
                  cos(radians(COALESCE(anchor_longitude, longitude)) - radians($3)) +
                  sin(radians($2)) * sin(radians(COALESCE(anchor_latitude, latitude)))
                ))`,
-            [barcodes, parseFloat(lat), parseFloat(lng)]
+            [barcodes, parseFloat(lat), parseFloat(lng), storeId || null]
           );
           const marketMap = {};
           mpResult.rows.forEach(mp => { marketMap[mp.barcode] = mp; });
@@ -1056,6 +1061,7 @@ router.post('/batch-price', optionalAuth, async (req, res) => {
           const writerResult = await writeMarketPrice({
             barcode,
             price,
+            storeId: storeId || null,
             unitPrice: product.unitPrice,
             regularPrice: regularPrice || null,
             latitude,

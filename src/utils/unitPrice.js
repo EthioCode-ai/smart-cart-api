@@ -17,11 +17,33 @@
 // as the read-side guard: any row written before that migration, or by a
 // client that still rounds, is served from the more precise column as long
 // as both describe the same unit.
+//
+// 2026-12-17: store_prices.unit_price and market_prices.unit_price are now
+// numeric(12,4), so "the catalogue is the finer copy" is only true of rows
+// written BEFORE that migration. products.unit_price is also GLOBAL, while a
+// store_prices row is one store's observation. Preferring the catalogue
+// whenever the units matched therefore served Store 100's rate at every other
+// store: Great Value Whole Milk is $3.23 (2.5c/fl oz) at Supercenter #100 and
+// $2.65 (2.1c/fl oz) at Neighborhood Market #2686, and the resolver labelled
+// the $2.65 price "2.5c/fl oz". The catalogue now wins only when the row looks
+// like that same catalogue figure rounded to cents - see isCentsQuantized.
 // ============================================================
 
 function sameUnit(a, b) {
   if (!a || !b) return false;
   return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+}
+
+// A rate that sits exactly on a cent boundary. Pre-migration writers stored
+// unit rates as numeric(_,2), so a legacy copy of a 4dp catalogue figure always
+// lands here; a full-precision store observation such as 0.0210/fl oz does not.
+function isCentsQuantized(v) {
+  return Math.abs(v * 100 - Math.round(v * 100)) < 1e-9;
+}
+
+// Within half a cent, i.e. the row could be this figure rounded to cents.
+function roundsToSameCent(precise, row) {
+  return Math.abs(precise - row) <= 0.005 + 1e-9;
 }
 
 function toNumber(v) {
@@ -33,13 +55,15 @@ function toNumber(v) {
 /**
  * Pick the most precise unit price available for one product.
  *
- * `precise` is the products-table pair (4 decimal places).
- * `row` is the store_prices / market_prices / listing pair (2 dp today).
+ * `precise` is the products-table pair - global, 4 decimal places.
+ * `row` is the store_prices / market_prices / listing pair - one store's
+ * observation, 4 decimal places since 2026_12_unit_price_precision.sql.
  *
- * The precise figure wins when it describes the same unit, or when the row
- * has a value but no unit to interpret it with. A unit price is never
- * returned without the unit it is measured in - a bare rate is unreadable
- * and was the cause of the "/lb" display bug.
+ * The precise figure wins when the row is that same figure rounded to cents,
+ * or when the row has a value but no unit to interpret it with. Otherwise the
+ * store's own observation wins, because it is store-specific and the catalogue
+ * is not. A unit price is never returned without the unit it is measured in -
+ * a bare rate is unreadable and was the cause of the "/lb" display bug.
  */
 function resolveUnitPrice({ preciseValue, preciseUom, rowValue, rowUom }) {
   const precise = toNumber(preciseValue);
@@ -56,10 +80,17 @@ function resolveUnitPrice({ preciseValue, preciseUom, rowValue, rowUom }) {
     return rowUom ? { value: row, uom: rowUom } : { value: null, uom: null };
   }
 
-  // Both present. Same unit means the same measurement at two precisions,
-  // so take the finer one.
+  // Both present and in the same unit. Two readings of one measurement, or two
+  // different measurements? The catalogue figure is global, so it is only the
+  // better answer when the row is that same figure rounded to cents by a
+  // pre-migration writer. A row carrying sub-cent precision, or one that
+  // disagrees by more than half a cent, is a genuine store observation and the
+  // store is what the shopper is standing in.
   if (sameUnit(preciseUom, rowUom)) {
-    return { value: precise, uom: preciseUom };
+    if (isCentsQuantized(row) && roundsToSameCent(precise, row)) {
+      return { value: precise, uom: preciseUom };
+    }
+    return { value: row, uom: rowUom };
   }
 
   // The row has a rate but no unit - the catalogue unit is the only reading
@@ -73,4 +104,4 @@ function resolveUnitPrice({ preciseValue, preciseUom, rowValue, rowUom }) {
   return { value: row, uom: rowUom };
 }
 
-module.exports = { resolveUnitPrice, sameUnit };
+module.exports = { resolveUnitPrice, sameUnit, isCentsQuantized };

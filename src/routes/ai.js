@@ -8,6 +8,7 @@ const { query, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
 const predictionService = require('../services/predictionService');
 const recipeImageCache = require('../services/recipeImageCache');
+const { formatScopeSql } = require('../utils/marketScope');
 
 const router = express.Router();
 
@@ -753,7 +754,10 @@ Important rules:
     };
 
     // ── Cross-reference AI prices with real product data ──
-    const { latitude: userLat, longitude: userLng } = req.body;
+    // storeId is optional: when the caller is shopping a known store, the
+    // market price must come from that store's chain+format, not from any
+    // store inside the 80.5 km zone.
+    const { latitude: userLat, longitude: userLng, storeId: refStoreId } = req.body;
     const crossRefPrices = async (items) => {
       if (!items || items.length === 0) return items;
       try {
@@ -787,13 +791,14 @@ Important rules:
                        cos(radians(COALESCE(anchor_longitude, longitude)) - radians($3)) +
                        sin(radians($2)) * sin(radians(COALESCE(anchor_latitude, latitude)))
                      )) < 80.5
+                     AND ${formatScopeSql(4)}
                    ORDER BY (6371 * acos(
                        cos(radians($2)) * cos(radians(COALESCE(anchor_latitude, latitude))) *
                        cos(radians(COALESCE(anchor_longitude, longitude)) - radians($3)) +
                        sin(radians($2)) * sin(radians(COALESCE(anchor_latitude, latitude)))
                      ))
                    LIMIT 1`,
-                  [prod.barcode, userLat, userLng]
+                  [prod.barcode, userLat, userLng, refStoreId || null]
                 );
                 if (mp.rows.length > 0) {
                   bestPrice = parseFloat(mp.rows[0].price);
