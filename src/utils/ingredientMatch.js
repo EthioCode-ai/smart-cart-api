@@ -237,6 +237,16 @@ async function resolveIngredient(db, rawName, opts = {}) {
               -- modifier: "whole milk" should not land on skim.
               (SELECT count(*) FROM unnest($7::text[]) w
                 WHERE LOWER(c.name) NOT LIKE '%'||w||'%') ASC,
+              -- STOCKED AT THE STORE BEING ASKED ABOUT, before any question of
+              -- which is the nicer row. This has to outrank plainness and
+              -- imagery: with one chain loaded every candidate was a Walmart
+              -- product, so it never mattered; with four, a plainer product
+              -- from another chain started winning and the caller got an item
+              -- its own store does not sell. "salt" resolved to a Whole Foods
+              -- jar when asked about Store 100, priced nowhere the shopper is.
+              -- A correct item you can buy here beats a tidier one you cannot.
+              (SELECT sp.price IS NULL FROM store_prices sp
+                WHERE sp.barcode = c.barcode AND sp.store_id = $4::uuid) ASC NULLS LAST,
               -- Then the PLAINEST member of the category. Four products are
               -- genuinely garlic - Whole Garlic Bulb $0.72, Elephant Garlic
               -- $4.24, Minced Garlic $6.97, Peeled Garlic Cloves $3.07 - and a
@@ -246,16 +256,21 @@ async function resolveIngredient(db, rawName, opts = {}) {
               -- "Elephant" is a varietal and "Minced" a preparation the recipe
               -- did not ask for.
               (SELECT count(*) FROM unnest(
-                 string_to_array(LOWER(COALESCE(c.product_intel->>'product_type', c.product_type, '')), ' ')) w
+                 -- products.product_type FIRST. SCA assigns a specific type
+                 -- ("Whole Garlic Bulb", "Elephant Garlic") while VEPI's intel
+                 -- holds a broad category ("vegetable", "garlic"). Reading
+                 -- intel first made the $0.72 whole bulb look qualified - its
+                 -- intel is "vegetable", counted as one qualifier - while
+                 -- Elephant Garlic looked plain, its intel being just "garlic".
+                 -- The dearer, wrong-varietal item won a ranking built to
+                 -- prefer the plainest.
+                 string_to_array(LOWER(COALESCE(c.product_type, c.product_intel->>'product_type', '')), ' ')) w
                 WHERE w <> ''
                   AND NOT (w = ANY($6::text[]))
                   AND NOT (w = ANY($7::text[]))
                   AND NOT (w = ANY($8::text[]))) ASC,
               -- a row that can show a picture is a better answer
               (c.image_url IS NULL) ASC,
-              -- prefer something actually stocked at the caller's store
-              (SELECT sp.price IS NULL FROM store_prices sp
-                WHERE sp.barcode = c.barcode AND sp.store_id = $4::uuid) ASC NULLS LAST,
               -- "Fresh Lemons, 2 lb Bag" beats "Gatorade Thirst Quencher, Lemon Lime"
               length(c.name) ASC,
               c.sim DESC

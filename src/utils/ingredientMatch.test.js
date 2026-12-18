@@ -229,3 +229,33 @@ describe('plainest-member ranking', () => {
     }
   });
 });
+
+describe('ranking priority', () => {
+  test('being stocked at the asked-for store outranks plainness and imagery', async () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    await resolveIngredient(db, 'salt', { storeId: '34851509-6ef9-45dd-af1a-65e2a3ccc661' });
+    const [sql] = db.query.mock.calls[0];
+    const order = sql.slice(sql.indexOf('ORDER BY'));
+    const stocked = order.indexOf('sp.store_id = $4::uuid');
+    const plainest = order.indexOf('$8::text[]');
+    const image = order.indexOf('image_url IS NULL');
+    const len = order.indexOf('length(c.name)');
+    // With one chain loaded every candidate was a Walmart product so this
+    // never mattered. With four, ranking plainness first returned items the
+    // queried store does not sell - "salt" at Store 100 resolved to a Whole
+    // Foods jar priced nowhere the shopper is.
+    expect(stocked).toBeGreaterThan(-1);
+    expect(stocked).toBeLessThan(plainest);
+    expect(stocked).toBeLessThan(image);
+    expect(stocked).toBeLessThan(len);
+  });
+
+  test('the store-price term appears once in the ORDER BY, not twice', () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    return resolveIngredient(db, 'salt').then(() => {
+      const [sql] = db.query.mock.calls[0];
+      const order = sql.slice(sql.indexOf('ORDER BY'));
+      expect(order.match(/sp\.store_id = \$4::uuid/g)).toHaveLength(1);
+    });
+  });
+});
