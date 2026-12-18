@@ -648,6 +648,8 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
       queryText = `
         SELECT DISTINCT ON (p.id)
           p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel,
+          p.department, p.subcategory, p.product_type,
+          pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
           COALESCE(sp_store.price, sp_any.price, p.price) AS price,
           COALESCE(sp_store.regular_price, sp_any.regular_price) AS regular_price,
           COALESCE(sp_store.unit_price, sp_any.unit_price) AS unit_price,
@@ -674,6 +676,13 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           ORDER BY updated_at DESC
           LIMIT 1
         ) sp_any ON true
+        LEFT JOIN LATERAL (
+          SELECT rating, review_count, aisle, snap_eligible, inventory_status
+          FROM product_listings
+          WHERE barcode = p.barcode
+          ORDER BY observed_date DESC NULLS LAST
+          LIMIT 1
+        ) pl ON true
         WHERE (LOWER(p.name) LIKE $1
           OR LOWER(p.brand) LIKE $1
           OR LOWER(p.category) LIKE $1)
@@ -689,6 +698,8 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
       queryText = `
         SELECT DISTINCT ON (p.id)
           p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel,
+          p.department, p.subcategory, p.product_type,
+          pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
           COALESCE(sp.price, p.price) AS price,
           sp.regular_price,
           sp.unit_price,
@@ -704,6 +715,13 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           ORDER BY updated_at DESC
           LIMIT 1
         ) sp ON true
+        LEFT JOIN LATERAL (
+          SELECT rating, review_count, aisle, snap_eligible, inventory_status
+          FROM product_listings
+          WHERE barcode = p.barcode
+          ORDER BY observed_date DESC NULLS LAST
+          LIMIT 1
+        ) pl ON true
         WHERE (LOWER(p.name) LIKE $1
           OR LOWER(p.brand) LIKE $1
           OR LOWER(p.category) LIKE $1)
@@ -736,8 +754,17 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           `SELECT DISTINCT p.id, p.name, p.brand, p.category, p.barcode, p.image_url, p.product_intel, p.price,
              NULL as regular_price, p.unit_price, p.unit_price_uom,
              p.unit_price AS product_unit_price, p.unit_price_uom AS product_unit_price_uom,
+             p.department, p.subcategory, p.product_type,
+             pl.rating, pl.review_count, pl.aisle, pl.snap_eligible, pl.inventory_status,
              'product' as price_source
            FROM products p
+           LEFT JOIN LATERAL (
+             SELECT rating, review_count, aisle, snap_eligible, inventory_status
+             FROM product_listings
+             WHERE barcode = p.barcode
+             ORDER BY observed_date DESC NULLS LAST
+             LIMIT 1
+           ) pl ON true
            WHERE (${wordConditions})
              AND p.is_age_restricted = FALSE
              ${catWordClause}
@@ -764,6 +791,19 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
         name: row.name,
         brand: row.brand || null,
         category: row.category,
+        // Full taxonomy so the picker can show where a product sits, not
+        // just its legacy category. Populated for 280 of 599 products.
+        department: row.department || null,
+        subcategory: row.subcategory || null,
+        productType: row.product_type || null,
+        // Retailer listing facts. Present for the 230 products that have a
+        // product_listings row; null elsewhere, so the client must treat
+        // every one of these as optional.
+        rating: row.rating !== null && row.rating !== undefined ? parseFloat(row.rating) : null,
+        reviewCount: row.review_count !== null && row.review_count !== undefined ? parseInt(row.review_count, 10) : null,
+        aisle: row.aisle || null,
+        snapEligible: typeof row.snap_eligible === 'boolean' ? row.snap_eligible : null,
+        inventoryStatus: row.inventory_status || null,
         barcode: row.barcode,
         imageUrl: row.image_url,
         price: parseFloat(row.price) || 0,

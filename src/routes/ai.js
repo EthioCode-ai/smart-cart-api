@@ -806,6 +806,16 @@ Important rules:
               items[i].priceSource = 'database';
             }
             if (prod.brand) items[i].brand = prod.brand;
+            // Carry the identity of the product we just matched, not only
+            // its brand and price. Without these the item ends up looking
+            // like a real catalogue product while holding no key to it, so
+            // the app cannot open its detail screen, cannot show its photo,
+            // and Compare Prices reports "no scanned products". That is how
+            // 356 of 368 list items ended up barcode-less before 2026-12-18.
+            if (prod.barcode) items[i].barcode = prod.barcode;
+            if (prod.image_url && !items[i].imageUrl) {
+              items[i].imageUrl = prod.image_url;
+            }
           }
         }
       } catch (err) {
