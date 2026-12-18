@@ -1,5 +1,5 @@
 // src/utils/ingredientMatch.test.js
-const { coreNoun, variants, resolveIngredient } = require('./ingredientMatch');
+const { coreNoun, variants, resolveIngredient, headNoun } = require('./ingredientMatch');
 
 describe('coreNoun', () => {
   test.each([
@@ -155,5 +155,77 @@ describe('resolveIngredient', () => {
     // fresh garlic stocked, the row keeps the recipe's wording and no barcode.
     const r = await resolveIngredient(fakeDb([]), '3 cloves garlic, minced');
     expect(r).toBeNull();
+  });
+});
+
+describe('headNoun', () => {
+  // Produce names trail the part of the plant you buy, so the last word is not
+  // always the food.
+  test.each([
+    ['Ginger Root', 'ginger'],
+    ['Whole Garlic Bulb', 'garlic'],
+    ['Peeled Garlic Cloves', 'garlic'],
+    ['Basil Leaves', 'basil'],
+    ['Celery Stalks', 'celery'],
+    ['Broccoli Florets', 'broccoli'],
+    ['Russet Potatoes', 'potatoes'],
+    ['Lemons', 'lemons'],
+  ])('%s -> %s', (raw, want) => {
+    expect(headNoun(raw)).toBe(want);
+  });
+
+  // The guard: preparations are NOT plant parts. Adding 'powder', 'rings' or
+  // 'chips' to PLANT_PARTS would make Garlic Powder answer "garlic" and undo
+  // the whole category check.
+  test.each([
+    ['Garlic Powder', 'powder'],
+    ['Onion Rings', 'rings'],
+    ['Potato Chips', 'chips'],
+    ['Garlic Salt', 'salt'],
+    ['Tomato Paste', 'paste'],
+    ['Garlic Bread', 'bread'],
+  ])('%s -> %s (a preparation, not the ingredient)', (raw, want) => {
+    expect(headNoun(raw)).toBe(want);
+  });
+
+  test('strips several trailing parts, not just one', () => {
+    expect(headNoun('Garlic Bulb Cloves')).toBe('garlic');
+  });
+
+  test('empty and junk input give an empty head', () => {
+    for (const v of ['', '   ', null, undefined, '123', '!!!']) {
+      expect(headNoun(v)).toBe('');
+    }
+  });
+
+  test('a phrase of nothing but plant parts does not vanish into a wildcard', () => {
+    // Stripping everything would leave '' and must not become a match-all.
+    expect(headNoun('root')).toBe('root');
+  });
+});
+
+describe('plainest-member ranking', () => {
+  test('qualifier words are counted against a candidate', async () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    await resolveIngredient(db, 'garlic');
+    const [sql, params] = db.query.mock.calls[0];
+    // $8 carries the ignorable words: generic filler plus plant parts. Without
+    // it every qualifier counts and "Fresh Whole Garlic Bulb" looks as
+    // qualified as "Elephant Garlic".
+    expect(params[7]).toEqual(expect.arrayContaining(['fresh', 'whole', 'bulb', 'cloves']));
+    expect(sql).toContain('$8::text[]');
+    // Four products are genuinely garlic; the cheapest plain one must win, so
+    // the qualifier count has to be ordered before name length.
+    const order = sql.slice(sql.indexOf('ORDER BY'));
+    expect(order.indexOf('$8::text[]')).toBeLessThan(order.indexOf('length(c.name)'));
+  });
+
+  test('a preparation word is not in the ignorable list', async () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    await resolveIngredient(db, 'garlic');
+    const [, params] = db.query.mock.calls[0];
+    for (const w of ['minced', 'elephant', 'powder', 'roasted']) {
+      expect(params[7]).not.toContain(w);
+    }
   });
 });

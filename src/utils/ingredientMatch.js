@@ -64,6 +64,47 @@
 // written - see the bundle Readme), so price was never a usable signal here.
 // ============================================================
 
+// Produce names trail the part of the plant you are buying, so the last word
+// is not always the food: "Ginger Root" is ginger, "Whole Garlic Bulb" and
+// "Peeled Garlic Cloves" are garlic. Stripping these finds the real head noun.
+//
+// The list contains ONLY raw plant parts, never preparations, and that line is
+// what keeps the rule honest:
+//   "Ginger Root"    -> ginger   (root is the ginger)
+//   "Garlic Cloves"  -> garlic   (cloves are the garlic)
+//   "Garlic Powder"  -> powder   (powder is NOT garlic)
+//   "Onion Rings"    -> rings    (rings are NOT onion)
+//   "Potato Chips"   -> chips    (chips are NOT potatoes)
+// Adding "powder", "rings" or "chips" here would undo the whole guard.
+const PLANT_PARTS = [
+  'root', 'roots', 'bulb', 'bulbs', 'clove', 'cloves', 'stalk', 'stalks',
+  'sprig', 'sprigs', 'leaf', 'leaves', 'head', 'heads', 'bunch', 'bunches',
+  'floret', 'florets', 'spear', 'spears', 'kernel', 'kernels',
+];
+const PART_RE = new RegExp(`\\s+(?:${PLANT_PARTS.join('|')})$`, 'i');
+
+// Grocery filler that says nothing about WHICH product this is. Ignored when
+// counting how many qualifiers a product_type piles on top of the ingredient,
+// so "Fresh Whole Garlic Bulb" reads as plain garlic while "Elephant Garlic"
+// and "Minced Garlic" read as qualified.
+const GENERIC_WORDS = [
+  'fresh', 'whole', 'organic', 'each', 'bag', 'bulk', 'premium', 'large',
+  'small', 'medium', 'natural', 'classic', 'original', 'regular', 'value',
+  'lb', 'lbs', 'oz', 'count', 'ct', 'pack', 'package', 'container', 'bottle',
+  'jar', 'can', 'box', 'and', 'the', 'of', 'with', 'in', 'a',
+];
+// Same expression for Postgres, so both sides agree on what a head noun is.
+const PART_SQL = `[[:space:]]+(${PLANT_PARTS.join('|')})$`;
+
+/** The food word in a phrase: trailing plant parts removed, then the last word. */
+function headNoun(text) {
+  let s = String(text || '').toLowerCase().trim().replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  let prev = null;
+  while (prev !== s) { prev = s; s = s.replace(PART_RE, '').trim(); }
+  const words = s.split(' ').filter(Boolean);
+  return words.length ? words[words.length - 1] : '';
+}
+
 // "Lemons" <-> "lemon". Deliberately crude: this is grocery nouns, not English.
 // A real stemmer would turn "olives" into "oliv" and match nothing.
 function variants(term) {
@@ -155,8 +196,8 @@ async function resolveIngredient(db, rawName, opts = {}) {
           -- flavour lives, so Ragu Simply Roasted Garlic is type "pasta sauce"
           -- (what it is) and subtype "roasted garlic" (what it tastes of).
           -- Matching subtype here served a jar of sauce for "3 cloves garlic".
-          WHEN LOWER(regexp_replace(COALESCE(p.product_intel->>'product_type',''), '^.*[[:space:]]', '')) = ANY($6::text[])
-            OR LOWER(regexp_replace(COALESCE(p.product_type,''), '^.*[[:space:]]', '')) = ANY($6::text[])  THEN 3
+          WHEN LOWER(regexp_replace(regexp_replace(LOWER(COALESCE(p.product_intel->>'product_type','')), '${PART_SQL}', '', 'g'), '^.*[[:space:]]', '')) = ANY($6::text[])
+            OR LOWER(regexp_replace(regexp_replace(LOWER(COALESCE(p.product_type,'')), '${PART_SQL}', '', 'g'), '^.*[[:space:]]', '')) = ANY($6::text[])  THEN 3
           WHEN LOWER(p.name) ~* $2                                  THEN 4
           WHEN similarity(LOWER(p.name), $3) > 0.30                 THEN 5
           ELSE 99
@@ -170,8 +211,8 @@ async function resolveIngredient(db, rawName, opts = {}) {
               OR LOWER(COALESCE(p.product_intel->>'product_type','')) = ANY($1::text[])
               OR LOWER(COALESCE(p.product_intel->>'product_subtype','')) = ANY($1::text[])
               OR LOWER(COALESCE(p.product_type,'')) = ANY($1::text[])
-              OR LOWER(regexp_replace(COALESCE(p.product_intel->>'product_type',''), '^.*[[:space:]]', '')) = ANY($6::text[])
-              OR LOWER(regexp_replace(COALESCE(p.product_type,''), '^.*[[:space:]]', '')) = ANY($6::text[])
+              OR LOWER(regexp_replace(regexp_replace(LOWER(COALESCE(p.product_intel->>'product_type','')), '${PART_SQL}', '', 'g'), '^.*[[:space:]]', '')) = ANY($6::text[])
+              OR LOWER(regexp_replace(regexp_replace(LOWER(COALESCE(p.product_type,'')), '${PART_SQL}', '', 'g'), '^.*[[:space:]]', '')) = ANY($6::text[])
               OR LOWER(p.name) ~* $2
               OR similarity(LOWER(p.name), $3) > 0.30)
     )
@@ -196,6 +237,20 @@ async function resolveIngredient(db, rawName, opts = {}) {
               -- modifier: "whole milk" should not land on skim.
               (SELECT count(*) FROM unnest($7::text[]) w
                 WHERE LOWER(c.name) NOT LIKE '%'||w||'%') ASC,
+              -- Then the PLAINEST member of the category. Four products are
+              -- genuinely garlic - Whole Garlic Bulb $0.72, Elephant Garlic
+              -- $4.24, Minced Garlic $6.97, Peeled Garlic Cloves $3.07 - and a
+              -- bare "garlic" means the first. Count the qualifier words the
+              -- type adds beyond the ingredient itself, ignoring generic
+              -- grocery filler and plant parts: "Whole Garlic Bulb" adds none,
+              -- "Elephant" is a varietal and "Minced" a preparation the recipe
+              -- did not ask for.
+              (SELECT count(*) FROM unnest(
+                 string_to_array(LOWER(COALESCE(c.product_intel->>'product_type', c.product_type, '')), ' ')) w
+                WHERE w <> ''
+                  AND NOT (w = ANY($6::text[]))
+                  AND NOT (w = ANY($7::text[]))
+                  AND NOT (w = ANY($8::text[]))) ASC,
               -- a row that can show a picture is a better answer
               (c.image_url IS NULL) ASC,
               -- prefer something actually stocked at the caller's store
@@ -211,10 +266,14 @@ async function resolveIngredient(db, rawName, opts = {}) {
   const words = noun.split(/\s+/).filter(Boolean);
   // Always compute it: tier 3 compares head-to-head, so a single-word
   // ingredient still needs its own forms there to match "Russet Potatoes".
-  const headForms = variants(words[words.length - 1]);
+  // headNoun, not just the last word, so "ginger root" on a list reduces to
+  // ginger exactly as "Ginger Root" does in the catalogue.
+  const headForms = variants(headNoun(noun) || words[words.length - 1]);
 
   const maxTier = Number.isInteger(opts.minTier) ? opts.minTier : 5;
-  const res = await db.query(sql, [forms, wordRe, noun, opts.storeId || null, maxTier, headForms, words]);
+  const ignorable = [...GENERIC_WORDS, ...PLANT_PARTS];
+  const res = await db.query(sql,
+    [forms, wordRe, noun, opts.storeId || null, maxTier, headForms, words, ignorable]);
   return res.rows[0] || null;
 }
 
@@ -225,9 +284,8 @@ async function resolveIngredient(db, rawName, opts = {}) {
  * "Gallon", while its product_type is "Milk".
  */
 function headNounForms(text) {
-  const words = String(text || '').toLowerCase().trim().split(/[^a-z']+/).filter(Boolean);
-  if (words.length === 0) return [];
-  return variants(words[words.length - 1]);
+  const h = headNoun(text);
+  return h ? variants(h) : [];
 }
 
-module.exports = { resolveIngredient, coreNoun, variants, headNounForms };
+module.exports = { resolveIngredient, coreNoun, variants, headNounForms, headNoun };
