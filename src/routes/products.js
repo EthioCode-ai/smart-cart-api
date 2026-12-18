@@ -843,7 +843,26 @@ router.get('/brand-options', optionalAuth, async (req, res) => {
           mpResult.rows.forEach(mp => { marketMap[mp.barcode] = mp; });
           options = options.map(opt => {
             const mp = opt.barcode ? marketMap[opt.barcode] : null;
-            if (mp) {
+            // PRICES ARE STORE SPECIFIC. market_prices is anchored by
+            // geography, not by store, and its radius is 80.5 km - inside
+            // that it cannot tell two stores apart. Bentonville's
+            // Neighborhood Market #2686 sits 3.2 km from Supercenter #100
+            // and prices differently, so an unconditional overlay would
+            // quietly replace a shelf price actually observed at the store
+            // the caller asked about with one from a different store.
+            //
+            // So the overlay only fills a gap: it applies when we have no
+            // store-observed price at all and are falling back to the
+            // catalogue list price. A 'store' price (this store) and an
+            // 'other_store' price (one identifiable store's real shelf) both
+            // outrank a geographic aggregate and are left alone.
+            //
+            // This is latent rather than visible today: all 259 overlapping
+            // market prices were written by the single Store 100 import, so
+            // they agree with it to the cent. Loading a second store is what
+            // makes them diverge.
+            const fillsAGap = opt.priceSource === 'product';
+            if (mp && fillsAGap) {
               return {
                 ...opt,
                 price: parseFloat(mp.price) || opt.price,
