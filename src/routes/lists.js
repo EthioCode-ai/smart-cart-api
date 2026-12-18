@@ -9,6 +9,7 @@ const { authenticate } = require('../middleware/auth');
 const { generateShareCode } = require('../utils/helpers');
 const allergenOverrideService = require('../services/allergenOverrideService');
 const { listItemSelect, mapListItem, attachResolvedProducts } = require('../utils/listItems');
+const { cleanListTitle } = require('../utils/listTitle');
 
 const router = express.Router();
 
@@ -106,7 +107,10 @@ router.post('/', async (req, res) => {
       `INSERT INTO shopping_lists (user_id, name)
        VALUES ($1, $2)
        RETURNING *`,
-      [req.user.id, name.trim()]
+      // Backstop for older clients: app builds before 2.0.10 wrote a truncated
+      // prompt here, which is how nine lists ended up named "Give me a recipe
+      // for spaghetti Bolo...". See src/utils/listTitle.js.
+      [req.user.id, cleanListTitle(name)]
     );
 
     const list = result.rows[0];
