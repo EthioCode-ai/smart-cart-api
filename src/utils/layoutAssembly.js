@@ -17,6 +17,8 @@
 // THREE KINDS OF STOP, NOT TWO
 //   aisle    - a numbered run in the grid, ordered, left or right of the walkway
 //   landmark - a point: the entrance, the pharmacy counter, the restrooms
+//   lane     - a walkway CROSSING the runs: how you get from the front of
+//              the shop to the back without walking an aisle end to end
 //   zone     - an AREA with no aisle number: Dairy along the back wall,
 //              Women's Clothing, Electronics. A Supercenter and a Target are
 //              mostly zones by floor area, and store_aisles cannot hold them.
@@ -95,7 +97,14 @@ function majority(values) {
   return { value: sorted[0][0], agreement: sorted[0][1] / total };
 }
 
-const KINDS = ['aisle', 'landmark', 'zone'];
+const KINDS = ['aisle', 'landmark', 'zone', 'lane'];
+
+// An aisle has two ends and the model used to treat it as a dot. Which end a
+// shopper stands at is what makes a serpentine route possible - down 19, up
+// 21, down 23 - instead of trudging back to the front after every aisle.
+//   near - the end the shopper met first on this walk
+//   far  - the other end, after walking its length
+const ENDS = ['near', 'far'];
 
 function normalisePath(path) {
   if (!Array.isArray(path)) return [];
@@ -110,6 +119,7 @@ function normalisePath(path) {
         ref: kind === 'aisle' ? String(s.ref).trim().toUpperCase() : String(s.ref).trim().toLowerCase(),
         side: ['left', 'right', 'front', 'back'].includes(s.side) ? s.side : null,
         wall: WALLS.includes(s.wall) ? s.wall : null,
+        end: ENDS.includes(s.end) ? s.end : null,
       };
     });
 }
@@ -133,15 +143,38 @@ function assembleLayout(walks) {
     const n = walk.path.length;
     walk.path.forEach((stop, i) => {
       const key = `${stop.kind}|${stop.ref}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: stop.ref, fractions: [], sides: [], walls: [], near: [], users: new Set() });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: stop.ref, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { near: [], far: [] }, between: [], connects: [] });
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
       // rather than letting it claim position 0 and outrank real sequences.
       e.fractions.push(n === 1 ? 0.5 : i / (n - 1));
       if (stop.side) e.sides.push(stop.side);
       if (stop.wall) e.walls.push(stop.wall);
+      // Score each end where it was actually met, so an aisle becomes a run
+      // with two positions rather than one averaged midpoint.
+      if (stop.end) e.ends[stop.end].push(n === 1 ? 0.5 : i / (n - 1));
       if (walk.userId) e.users.add(walk.userId);
-      if (stop.kind === 'landmark' || stop.kind === 'zone') {
+
+      // A lane (the cross-aisle, Walmart's Action Alley) is a CONNECTOR: it runs
+      // perpendicular to the shelving
+      // and divides one run from the next, which is how a shopper crosses
+      // from the front of the shop to the back without walking an aisle end
+      // to end. What identifies it is the pair of runs it separates, so we
+      // record the nearest aisle on each side of it in this walk.
+      if (stop.kind === 'lane') {
+        let before = null;
+        for (let j = i - 1; j >= 0; j -= 1) { if (walk.path[j].kind === 'aisle') { before = walk.path[j].ref; break; } }
+        let after = null;
+        for (let j = i + 1; j < n; j += 1) { if (walk.path[j].kind === 'aisle') { after = walk.path[j].ref; break; } }
+        if (before || after) e.between.push([before, after].filter(Boolean).join('|'));
+        // The walls on either side of it in the walk are the ones it links.
+        const wallsSeen = [];
+        for (let j = i - 1; j >= 0; j -= 1) { if (walk.path[j].wall) { wallsSeen.push(walk.path[j].wall); break; } }
+        for (let j = i + 1; j < n; j += 1) { if (walk.path[j].wall) { wallsSeen.push(walk.path[j].wall); break; } }
+        const link = [...new Set(wallsSeen)].sort();
+        if (link.length === 2) e.connects.push(link.join('|'));
+      }
+      if (stop.kind === 'landmark' || stop.kind === 'zone' || stop.kind === 'lane') {
         // Nearest aisle in the same walk, for "Pharmacy, past aisle 20".
         let best = null; let bestDist = Infinity;
         walk.path.forEach((other, j) => {
@@ -167,6 +200,7 @@ function assembleLayout(walks) {
   const aisles = [];
   const landmarks = [];
   const zones = [];
+  const lanes = [];
   // ref -> wall, so the caller can ask "what is on the back wall of this store"
   // without walking three arrays.
   const byWall = { front: [], back: [], left: [], right: [], centre: [], unknown: [] };
@@ -188,7 +222,40 @@ function assembleLayout(walks) {
     };
 
     if (e.kind === 'aisle') {
-      aisles.push({ aisle_number: e.ref, ...common });
+      // An aisle is a RUN, not a dot. The span is where it was met at its
+      // widest; nearEnd/farEnd are the two ends when a contributor said which
+      // they were standing at. entryEnd is the end walks tend to reach first,
+      // which is the end a route should send someone in by.
+      const nearAt = e.ends.near.length ? median(e.ends.near) : null;
+      const farAt = e.ends.far.length ? median(e.ends.far) : null;
+      let entryEnd = null;
+      if (nearAt !== null && farAt !== null) entryEnd = nearAt <= farAt ? 'near' : 'far';
+      else if (nearAt !== null) entryEnd = 'near';
+      else if (farAt !== null) entryEnd = 'far';
+      aisles.push({
+        aisle_number: e.ref,
+        ...common,
+        spanFrom: Number(Math.min(...e.fractions).toFixed(2)),
+        spanTo: Number(Math.max(...e.fractions).toFixed(2)),
+        nearEndAt: nearAt === null ? null : Number(nearAt.toFixed(2)),
+        farEndAt: farAt === null ? null : Number(farAt.toFixed(2)),
+        entryEnd,
+        endsSeen: e.ends.near.length + e.ends.far.length,
+      });
+    } else if (e.kind === 'lane') {
+      const between = majority(e.between);
+      const connects = majority(e.connects);
+      lanes.push({
+        ref: e.ref,
+        ...common,
+        // The two runs it divides, e.g. ['A1','B1'].
+        between: between.value ? between.value.split('|') : [],
+        betweenAgreement: Number(between.agreement.toFixed(2)),
+        // The two edges it links, e.g. ['back','front'] - this is the
+        // shortcut a route can take instead of going round the perimeter.
+        connects: connects.value ? connects.value.split('|') : [],
+        near_aisle: nearestAisle(e.near),
+      });
     } else if (e.kind === 'zone') {
       // A zone is a RUN, not a point: Dairy spans the back wall. Reporting the
       // earliest and latest fraction it was ever met at lets the map draw it as
@@ -216,6 +283,9 @@ function assembleLayout(walks) {
     aisles,
     landmarks,
     zones,
+    // Lanes: connectors cutting across the runs. A route may take one to
+    // reach the back wall directly instead of walking the aisle grid.
+    lanes,
     byWall,
     // The outer edges a shopper actually walked. Empty until someone records a
     // wall, which is the honest answer for every store we hold today.
@@ -225,4 +295,4 @@ function assembleLayout(walks) {
   };
 }
 
-module.exports = { assembleLayout, normalisePath, majority, nearestAisle, WALLS, KINDS };
+module.exports = { assembleLayout, normalisePath, majority, nearestAisle, WALLS, KINDS, ENDS };

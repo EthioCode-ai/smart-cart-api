@@ -7,7 +7,7 @@
 const express = require('express');
 const { query, transaction, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
-const { landmarksForFormat } = require('../utils/storeLandmarks');
+const { landmarksForFormat, lanesForFormat } = require('../utils/storeLandmarks');
 const { assembleLayout } = require('../utils/layoutAssembly');
 const {
   zonesForFormat, applyPresumedWalls, backWallDepartments,
@@ -137,6 +137,9 @@ router.get('/:storeId/landmarks', async (req, res) => {
 
     successResponse(res, {
       store: { id: store.rows[0].id, name: store.rows[0].name, formatKey: store.rows[0].format_key },
+      // The lanes a shopper can tap. Named, not numbered, so two
+      // contributors' walks describe the same lane and their votes combine.
+      lanes: lanesForFormat(store.rows[0].format_key).lanes,
       // isPreset false means we had no list for this format and fell back to a
       // generic one; the client should say so rather than imply authority.
       isPreset,
@@ -206,7 +209,7 @@ router.post('/:storeId/walk', async (req, res) => {
     const inferred = inferWallsFromStock(stock.rows);
 
     const assembled = await query(
-      'SELECT aisles FROM store_layout WHERE store_id = $1', [storeId],
+      'SELECT aisles, sections FROM store_layout WHERE store_id = $1', [storeId],
     );
     const observed = new Map(
       (assembled.rows[0]?.aisles || [])
@@ -247,6 +250,10 @@ router.post('/:storeId/walk', async (req, res) => {
       unplaced: unplaced.map((i) => i.barcode),
       notStocked: missing,
       backWallDepartments: backWallDepartments(formatKey),
+      // Lanes the shopper can take between the front and the back.
+      lanes: (assembled.rows[0]?.sections || [])
+        .filter((x) => x.kind === 'lane')
+        .map((c) => ({ ref: c.ref, between: c.between, connects: c.connects })),
     });
   } catch (error) {
     console.error('Walk route error:', error);
@@ -400,7 +407,13 @@ router.post('/:storeId/path', async (req, res) => {
            sections = EXCLUDED.sections,
            updated_at = now()`,
         [storeId, JSON.stringify(layout.aisles), JSON.stringify(layout.landmarks),
-         JSON.stringify(layout.zones)],
+         // Zones and lanes share the sections column, told apart by
+         // `kind`. A zone is an AREA; a cross-aisle is a CONNECTOR between two
+         // runs. Neither fits store_aisles, which wants an aisle number.
+         JSON.stringify([
+           ...layout.zones,
+           ...layout.lanes.map((c) => ({ ...c, kind: 'lane' })),
+         ])],
       );
 
       return layout;
@@ -414,6 +427,10 @@ router.post('/:storeId/path', async (req, res) => {
       aislesPlaced: result.aisles.length,
       landmarksPlaced: result.landmarks.length,
       zonesPlaced: result.zones.length,
+      lanesPlaced: result.lanes.length,
+      // Aisles a contributor gave an end for, which is what makes a
+      // serpentine route possible rather than a there-and-back one.
+      aisleEndsPlaced: result.aisles.filter((a) => a.entryEnd).length,
       // Which outer edges this store has now actually been walked along.
       wallsObserved: result.wallsObserved,
       backWallRecorded: result.byWall.back,
@@ -599,7 +616,10 @@ router.get('/:storeId', async (req, res) => {
         }, {}),
         // Areas with no aisle number: a Supercenter's Clothing, Home and
         // Electronics floor, and the fresh departments that run along a wall.
-        zones: assembled.rows[0]?.sections || [],
+        zones: (assembled.rows[0]?.sections || []).filter((x) => x.kind !== 'lane'),
+        // Lanes: connectors that cut across the runs. A route can use one to
+        // reach the back wall directly instead of going round the perimeter.
+        lanes: (assembled.rows[0]?.sections || []).filter((x) => x.kind === 'lane'),
         backWallDepartments: backWallDepartments(store.format_key),
         stats: {
           totalAisles: stats.total_aisles,

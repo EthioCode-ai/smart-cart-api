@@ -130,4 +130,45 @@ function landmarksForFormat(formatKey) {
   };
 }
 
-module.exports = { landmarksForFormat, PRESETS, GENERIC };
+// ============================================================
+// LANES (cross-aisles)
+//
+// A lane runs PERPENDICULAR to the shelving and divides one run of
+// aisles from the next - Walmart calls the main one Action Alley. It matters
+// because it is a SHORTCUT: it is how a shopper crosses from the front of the
+// shop to the back wall without walking an aisle end to end. A route that
+// does not know where they are can only go round the perimeter.
+//
+// WHY THESE ARE NAMED RATHER THAN NUMBERED
+// A serial - lane_1, lane_2 - would be meaningless across
+// contributors: my first lane is not yours, so the votes would never
+// combine. Naming them by position gives every contributor the same handful
+// of stable refs, and WHICH runs each one divides is then worked out from the
+// aisles tapped either side of it.
+// ============================================================
+const LANES = [
+  { type: 'front_cross', label: 'Front lane', hint: 'Runs along the tills' },
+  { type: 'mid_cross', label: 'Middle lane', hint: 'Cuts through the aisles' },
+  { type: 'back_cross', label: 'Back lane', hint: 'Runs along the back wall' },
+  { type: 'side_cross', label: 'Side lane', hint: 'Along an end wall' },
+];
+
+// A Supercenter is wide enough to need a through-route between the grocery
+// grid and the general merchandise floor; a small grocer rarely has one.
+const WIDE_FORMAT_LANES = [
+  { type: 'gm_cross', label: 'Grocery ↔ Home lane', hint: 'Between the two halves' },
+];
+
+const WIDE_FORMATS = ['walmart:supercenter', 'target:standard'];
+
+/**
+ * The lanes to offer for a store format.
+ * @returns {{lanes: Array<{type:string,label:string,hint:string}>}}
+ */
+function lanesForFormat(formatKey) {
+  const key = String(formatKey || '').toLowerCase();
+  const extra = WIDE_FORMATS.includes(key) ? WIDE_FORMAT_LANES : [];
+  return { lanes: [...LANES, ...extra].map((p) => ({ ...p })) };
+}
+
+module.exports = { landmarksForFormat, lanesForFormat, PRESETS, GENERIC, LANES };

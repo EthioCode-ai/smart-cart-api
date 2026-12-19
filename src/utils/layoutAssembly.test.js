@@ -279,3 +279,130 @@ describe('nearestAisle', () => {
     expect(r.landmarks[0].near_aisle).toBeNull();
   });
 });
+
+// ============================================================
+// An aisle has two ends
+// ============================================================
+describe('aisle ends', () => {
+  const at = (ref, end) => ({ kind: 'aisle', ref, end });
+
+  test('normalisePath keeps near and far, and rejects anything else', () => {
+    expect(normalisePath([at('A19', 'near')])[0].end).toBe('near');
+    expect(normalisePath([at('A19', 'far')])[0].end).toBe('far');
+    expect(normalisePath([at('A19', 'middle')])[0].end).toBeNull();
+    expect(normalisePath([{ kind: 'aisle', ref: 'A19' }])[0].end).toBeNull();
+  });
+
+  test('an aisle now reports the run it covers, as a zone always did', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), aisle('A19'), aisle('A5'), aisle('A19')] },
+    ]);
+    const a19 = r.aisles.find((a) => a.aisle_number === 'A19');
+    expect(a19.spanFrom).toBeCloseTo(0.33, 2);
+    expect(a19.spanTo).toBeCloseTo(1.0, 2);
+  });
+
+  test('both ends of one aisle are scored separately, not averaged away', () => {
+    // Walk in at the near end of A19, cross the shop, come back at its far end.
+    const r = assembleLayout([{ path: [
+      at('A19', 'near'), { kind: 'zone', ref: 'dairy' }, at('A19', 'far'),
+    ] }]);
+    const a19 = r.aisles.find((a) => a.aisle_number === 'A19');
+    expect(a19.nearEndAt).toBeCloseTo(0, 2);
+    expect(a19.farEndAt).toBeCloseTo(1, 2);
+    expect(a19.endsSeen).toBe(2);
+  });
+
+  test('entryEnd names the end a walk reaches first', () => {
+    const r = assembleLayout([{ path: [
+      at('A19', 'near'), { kind: 'zone', ref: 'dairy' }, at('A19', 'far'),
+    ] }]);
+    expect(r.aisles[0].entryEnd).toBe('near');
+  });
+
+  test('entryEnd flips when the store is walked from the other end', () => {
+    const r = assembleLayout([{ path: [
+      at('A19', 'far'), { kind: 'zone', ref: 'dairy' }, at('A19', 'near'),
+    ] }]);
+    expect(r.aisles[0].entryEnd).toBe('far');
+  });
+
+  test('an aisle nobody gave an end for reports nulls, not a guess', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), aisle('A2')] }]);
+    expect(r.aisles[0].nearEndAt).toBeNull();
+    expect(r.aisles[0].farEndAt).toBeNull();
+    expect(r.aisles[0].entryEnd).toBeNull();
+    expect(r.aisles[0].endsSeen).toBe(0);
+  });
+
+  test('one end alone is still enough to say where to go in', () => {
+    const r = assembleLayout([{ path: [at('A19', 'far'), aisle('A20')] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A19').entryEnd).toBe('far');
+  });
+});
+
+// ============================================================
+// Lanes: the shortcut through the grid
+// ============================================================
+describe('lanes', () => {
+  const x = (ref, wall) => ({ kind: 'lane', ref, wall });
+
+  test('a lane is kept apart from aisles, zones and landmarks', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), x('main_cross'), aisle('B1')] }]);
+    expect(r.lanes.map((c) => c.ref)).toEqual(['main_cross']);
+    expect(r.aisles.map((a) => a.aisle_number)).toEqual(['A1', 'B1']);
+    expect(r.zones).toEqual([]);
+  });
+
+  test('it records the two runs it divides', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), x('main_cross'), aisle('B1')] }]);
+    expect(r.lanes[0].between).toEqual(['A1', 'B1']);
+  });
+
+  test('it records the two edges it links, which is the shortcut itself', () => {
+    // Front of the shop, through the cross-aisle, out at the back wall.
+    const r = assembleLayout([{ path: [
+      { kind: 'aisle', ref: 'A1', wall: 'front' },
+      x('main_cross'),
+      { kind: 'aisle', ref: 'B1', wall: 'back' },
+    ] }]);
+    expect(r.lanes[0].connects.sort()).toEqual(['back', 'front']);
+  });
+
+  test('the pair of runs is a majority vote across walks', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), x('main_cross'), aisle('B1')] },
+      { path: [aisle('A1'), x('main_cross'), aisle('B1')] },
+      { path: [aisle('A2'), x('main_cross'), aisle('B2')] },
+    ]);
+    expect(r.lanes[0].between).toEqual(['A1', 'B1']);
+    expect(r.lanes[0].betweenAgreement).toBeCloseTo(0.67, 2);
+  });
+
+  test('a lane at the very start has only the run after it', () => {
+    const r = assembleLayout([{ path: [x('side_cross'), aisle('A1')] }]);
+    expect(r.lanes[0].between).toEqual(['A1']);
+  });
+
+  test('a lane with no aisles either side records no pair', () => {
+    const r = assembleLayout([{ path: [{ kind: 'landmark', ref: 'pharmacy' }, x('c')] }]);
+    expect(r.lanes[0].between).toEqual([]);
+  });
+
+  test('it sits in the one ordering, between the runs it separates', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), x('main_cross'), aisle('B1')] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A1').position_index).toBe(1);
+    expect(r.lanes[0].position_index).toBe(2);
+    expect(r.aisles.find((a) => a.aisle_number === 'B1').position_index).toBe(3);
+  });
+
+  test('no lanes means an empty array, not a missing key', () => {
+    expect(assembleLayout([{ path: [aisle('A1'), aisle('A2')] }]).lanes).toEqual([]);
+  });
+
+  test('a lane carries a wall and a nearest aisle like other stops', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), x('main_cross', 'centre'), aisle('B1')] }]);
+    expect(r.lanes[0].wall).toBe('centre');
+    expect(r.lanes[0].near_aisle).toBeTruthy();
+  });
+});
