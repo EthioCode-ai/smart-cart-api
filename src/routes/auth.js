@@ -259,8 +259,30 @@ router.post('/refresh', async (req, res) => {
 
     const user = result.rows[0];
 
-    // Delete old refresh token
-    await query('DELETE FROM refresh_tokens WHERE token = $1', [refreshToken]);
+    // GRACE WINDOW, NOT A HARD DELETE
+    // Deleting the old token the instant a new one is issued makes one lost
+    // reply a permanent logout: the server rotates, the response never lands
+    // (app backgrounded, connection dropped, Render cold start mid-flight),
+    // and the phone is left holding a token that no longer exists. The next
+    // refresh then 401s and the shopper is signed out having done nothing.
+    // Two concurrent refreshes race the same way.
+    //
+    // So the old token is expired SHORTLY rather than removed, which keeps it
+    // usable just long enough to cover a retry. It is a deliberate, bounded
+    // weakening of rotation's replay detection - a stolen token stays valid
+    // for at most a minute after its legitimate use, instead of being
+    // revoked instantly - and it is the usual trade on mobile, where losing
+    // a response is routine rather than exceptional.
+    await query(
+      `UPDATE refresh_tokens
+          SET expires_at = LEAST(expires_at, now() + interval '60 seconds')
+        WHERE token = $1`,
+      [refreshToken],
+    );
+
+    // Tokens that lapsed long ago are worth clearing out while we are here,
+    // so the table does not grow without bound.
+    await query('DELETE FROM refresh_tokens WHERE expires_at < now() - interval \'1 day\'');
 
     // Generate new tokens
     const newAccessToken = generateAccessToken(user.user_id);
