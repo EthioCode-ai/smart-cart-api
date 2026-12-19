@@ -1,5 +1,5 @@
 // src/utils/routeOrder.test.js
-const { routeOrder, parseAisle, DEFAULT_PREFIX_ORDER } = require('./routeOrder');
+const { routeOrder, parseAisle, DEFAULT_PREFIX_ORDER, DEFAULT_WALL_ORDER } = require('./routeOrder');
 
 const item = (name, aisle) => ({ name, aisle });
 
@@ -127,5 +127,117 @@ describe('routeOrder', () => {
 
   test('the default order lists each prefix once', () => {
     expect(new Set(DEFAULT_PREFIX_ORDER).size).toBe(DEFAULT_PREFIX_ORDER.length);
+  });
+});
+
+// ============================================================
+// Walking the outer edges
+// ============================================================
+describe('wall-aware routing', () => {
+  // Store 100's real shape, as storeZones infers it from the catalogue.
+  const STORE_100_WALLS = {
+    AP1: 'right', AP3: 'right', A1: 'right', A19: 'right', A30: 'right',
+    A25: 'back', A26: 'back', A27: 'back', A29: 'back', J1: 'back',
+    A6: 'centre', A9: 'centre', A21: 'centre', A22: 'centre',
+  };
+  const basket = [
+    { name: 'Milk', aisle: 'A26' },
+    { name: 'Pasta', aisle: 'A21' },
+    { name: 'Lemons', aisle: 'AP1' },
+    { name: 'Cheese', aisle: 'A27' },
+    { name: 'Frozen fish', aisle: 'A6' },
+    { name: 'Bread', aisle: 'A30' },
+  ];
+
+  test('without walls, nothing about the old behaviour changes', () => {
+    const r = routeOrder(basket);
+    expect(r.wallOrderIsConvention).toBeNull();
+    expect(r.wallsUsed).toEqual([]);
+    expect(r.items[0]).not.toHaveProperty('wall');
+  });
+
+  test('with walls, the basket walks the perimeter loop then the grid', () => {
+    const r = routeOrder(basket, { wallOf: STORE_100_WALLS });
+    expect(r.items.map((i) => i.name)).toEqual([
+      'Lemons', 'Bread',          // right wall: produce, then bakery
+      'Milk', 'Cheese',           // back wall: the coolers
+      'Frozen fish', 'Pasta',     // centre grid last
+    ]);
+  });
+
+  test('every item is told which wall it is on', () => {
+    const r = routeOrder(basket, { wallOf: STORE_100_WALLS });
+    expect(r.items.find((i) => i.name === 'Milk').wall).toBe('back');
+    expect(r.items.find((i) => i.name === 'Lemons').wall).toBe('right');
+    expect(r.items.find((i) => i.name === 'Frozen fish').wall).toBe('centre');
+  });
+
+  test('the loop beats the prefix convention, not the other way round', () => {
+    // AP outranks A by prefix, but here AP11 is on the back wall and A1 is on
+    // the right, so the building's shape has to win.
+    const r = routeOrder(
+      [{ name: 'a', aisle: 'AP11' }, { name: 'b', aisle: 'A1' }],
+      { wallOf: { AP11: 'back', A1: 'right' } },
+    );
+    expect(r.items.map((i) => i.name)).toEqual(['b', 'a']);
+  });
+
+  test('within one wall the physical prefix+number order still applies', () => {
+    const r = routeOrder(
+      [{ aisle: 'A29' }, { aisle: 'A25' }, { aisle: 'A27' }],
+      { wallOf: { A25: 'back', A27: 'back', A29: 'back' } },
+    );
+    expect(r.items.map((i) => i.aisle)).toEqual(['A25', 'A27', 'A29']);
+  });
+
+  test('an aisle with no known wall walks with the centre grid', () => {
+    const r = routeOrder(
+      [{ name: 'unknown', aisle: 'A99' }, { name: 'milk', aisle: 'A26' }],
+      { wallOf: { A26: 'back' } },
+    );
+    expect(r.items.map((i) => i.name)).toEqual(['milk', 'unknown']);
+    expect(r.items.find((i) => i.name === 'unknown').wall).toBeNull();
+  });
+
+  test('a caller can supply the store\'s own loop, and is told it is not a guess', () => {
+    const mirrored = ['front', 'left', 'back', 'right', 'centre'];
+    const r = routeOrder(
+      [{ name: 'produce', aisle: 'AP1' }, { name: 'clothing', aisle: 'A40' }],
+      { wallOf: { AP1: 'right', A40: 'left' }, wallOrder: mirrored },
+    );
+    expect(r.items.map((i) => i.name)).toEqual(['clothing', 'produce']);
+    expect(r.wallOrderIsConvention).toBe(false);
+  });
+
+  test('the default loop is flagged as a convention', () => {
+    expect(routeOrder(basket, { wallOf: STORE_100_WALLS }).wallOrderIsConvention).toBe(true);
+  });
+
+  test('wallsUsed names the edges this basket touches, in walk order', () => {
+    const r = routeOrder(basket, { wallOf: STORE_100_WALLS });
+    expect(r.wallsUsed).toEqual(['right', 'back', 'centre']);
+  });
+
+  test('wallOf may be a function', () => {
+    const r = routeOrder(
+      [{ name: 'milk', aisle: 'A26' }, { name: 'pasta', aisle: 'A21' }],
+      { wallOf: (a) => (a === 'A26' ? 'back' : 'centre') },
+    );
+    expect(r.items.map((i) => i.name)).toEqual(['milk', 'pasta']);
+  });
+
+  test('unplaceable items still sort last, ahead of nothing', () => {
+    const r = routeOrder(
+      [{ name: 'cheese counter', aisle: 'Specialty Cheese' }, { name: 'milk', aisle: 'A26' }],
+      { wallOf: { A26: 'back' } },
+    );
+    expect(r.items.map((i) => i.name)).toEqual(['milk', 'cheese counter']);
+    expect(r.unlocated).toBe(1);
+  });
+
+  test('DEFAULT_WALL_ORDER enters at the front and leaves the grid for last', () => {
+    expect(DEFAULT_WALL_ORDER[0]).toBe('front');
+    expect(DEFAULT_WALL_ORDER[DEFAULT_WALL_ORDER.length - 1]).toBe('centre');
+    expect(DEFAULT_WALL_ORDER).toContain('back');
   });
 });

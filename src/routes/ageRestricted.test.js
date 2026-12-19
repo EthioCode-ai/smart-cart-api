@@ -84,6 +84,8 @@ describe('every user-facing query that reads products filters age-restricted row
       'the Lists tab enriches each item from the catalogue'],
     ['services/predictionService.js', 'FROM products', 1,
       'the price fallback name-matches the catalogue'],
+    ['routes/storeLayouts.js', 'JOIN products p', 1,
+      'the layout read infers each aisle wall from the departments it stocks'],
   ];
 
   test.each(CASES)('%s has %s guards', (file, _needle, expected) => {

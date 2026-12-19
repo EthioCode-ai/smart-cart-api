@@ -140,3 +140,142 @@ describe('assembleLayout', () => {
     expect(r.aisles.every((a) => a.side === 'left' || a.side === 'right')).toBe(true);
   });
 });
+
+// ============================================================
+// Zones and the wall dimension
+// ============================================================
+const zone = (ref, wall) => ({ kind: 'zone', ref, wall });
+
+describe('zone stops', () => {
+  test('normalisePath keeps the zone kind and lower-cases its key', () => {
+    const p = normalisePath([{ kind: 'zone', ref: ' Apparel_Womens ' }]);
+    expect(p[0].kind).toBe('zone');
+    expect(p[0].ref).toBe('apparel_womens');
+  });
+
+  test('an unrecognised kind still falls back to aisle', () => {
+    expect(normalisePath([{ kind: 'department', ref: 'A1' }])[0].kind).toBe('aisle');
+  });
+
+  test('zones come back separately from aisles and landmarks', () => {
+    const r = assembleLayout([{ path: [
+      { kind: 'landmark', ref: 'main_entrance' },
+      zone('produce', 'right'),
+      aisle('A1', 'left'),
+    ] }]);
+    expect(r.zones.map((z) => z.zone_key)).toEqual(['produce']);
+    expect(r.aisles.map((a) => a.aisle_number)).toEqual(['A1']);
+    expect(r.landmarks.map((l) => l.entrance_type)).toEqual(['main_entrance']);
+  });
+
+  test('a zone shares the one ordering, so it sits where it was walked', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), zone('dairy'), aisle('A2')] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A1').position_index).toBe(1);
+    expect(r.zones[0].position_index).toBe(2);
+    expect(r.aisles.find((a) => a.aisle_number === 'A2').position_index).toBe(3);
+  });
+
+  test('a zone reports the span it was met across, so it can draw as a band', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), zone('dairy'), aisle('A5')] },               // 0.5
+      { path: [aisle('A1'), aisle('A2'), aisle('A3'), zone('dairy')] },  // 1.0
+    ]);
+    expect(r.zones[0].spanFrom).toBeCloseTo(0.5, 2);
+    expect(r.zones[0].spanTo).toBeCloseTo(1.0, 2);
+  });
+
+  test('a zone records the aisle beside it, like a landmark does', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), zone('dairy'), aisle('A2')] }]);
+    expect(r.zones[0].near_aisle).toBeTruthy();
+  });
+
+  test('no zones in the walks means an empty array, not a missing key', () => {
+    expect(assembleLayout([{ path: [aisle('A1')] }]).zones).toEqual([]);
+  });
+});
+
+describe('the wall dimension', () => {
+  test('normalisePath accepts the five walls and rejects anything else', () => {
+    for (const w of ['front', 'back', 'left', 'right', 'centre']) {
+      expect(normalisePath([{ kind: 'zone', ref: 'z', wall: w }])[0].wall).toBe(w);
+    }
+    expect(normalisePath([{ kind: 'zone', ref: 'z', wall: 'ceiling' }])[0].wall).toBeNull();
+    expect(normalisePath([{ kind: 'zone', ref: 'z', wall: 'center' }])[0].wall).toBeNull();
+  });
+
+  test('a stop with no wall recorded comes back null, not guessed', () => {
+    const r = assembleLayout([{ path: [aisle('A1')] }]);
+    expect(r.aisles[0].wall).toBeNull();
+    expect(r.wallsObserved).toEqual([]);
+  });
+
+  test('the back wall is expressible: Dairy, Meat and Deli along it', () => {
+    const r = assembleLayout([{ path: [
+      { kind: 'landmark', ref: 'main_entrance', wall: 'front' },
+      zone('produce', 'right'),
+      zone('deli', 'back'),
+      zone('meat_seafood', 'back'),
+      zone('dairy', 'back'),
+      aisle('A19', 'left'),
+    ] }]);
+    expect(r.byWall.back.sort()).toEqual(['dairy', 'deli', 'meat_seafood']);
+    expect(r.byWall.front).toEqual(['main_entrance']);
+    expect(r.byWall.right).toEqual(['produce']);
+  });
+
+  test('a wall is a majority vote and reports its agreement', () => {
+    const r = assembleLayout([
+      { path: [zone('dairy', 'back'), aisle('A1')] },
+      { path: [zone('dairy', 'back'), aisle('A1')] },
+      { path: [zone('dairy', 'left'), aisle('A1')] },
+    ]);
+    expect(r.zones[0].wall).toBe('back');
+    expect(r.zones[0].wallAgreement).toBeCloseTo(0.67, 2);
+  });
+
+  test('wallsObserved names only the edges somebody actually walked', () => {
+    const r = assembleLayout([{ path: [zone('dairy', 'back'), aisle('A1', 'left')] }]);
+    expect(r.wallsObserved).toEqual(['back']);
+  });
+
+  test('a stop with no wall is counted under unknown, never dropped', () => {
+    const r = assembleLayout([{ path: [zone('dairy', 'back'), zone('electronics')] }]);
+    expect(r.byWall.unknown).toEqual(['electronics']);
+    expect(r.zones).toHaveLength(2);
+  });
+
+  test('side and wall are independent: left of the walkway, on the back wall', () => {
+    const r = assembleLayout([{ path: [
+      { kind: 'aisle', ref: 'A19', side: 'left', wall: 'back' },
+      aisle('A20'),
+    ] }]);
+    expect(r.aisles[0].side).toBe('left');
+    expect(r.aisles[0].wall).toBe('back');
+  });
+});
+
+describe('nearestAisle', () => {
+  test('a tie on votes is broken by the closest sighting, not by name', () => {
+    // Produce is 1 stop from AP1 in one walk and 3 from A19 in the other.
+    // Alphabetical tie-breaking would wrongly answer A19.
+    const r = assembleLayout([
+      { path: [{ kind: 'zone', ref: 'produce' }, aisle('AP1'), aisle('AP2')] },
+      { path: [{ kind: 'zone', ref: 'produce' }, { kind: 'landmark', ref: 'x' }, { kind: 'landmark', ref: 'y' }, aisle('A19')] },
+    ]);
+    expect(r.zones[0].near_aisle).toBe('AP1');
+  });
+
+  test('more votes still beats a closer single sighting', () => {
+    const r = assembleLayout([
+      { path: [{ kind: 'landmark', ref: 'pharmacy' }, aisle('A5')] },
+      { path: [{ kind: 'landmark', ref: 'pharmacy' }, aisle('A5')] },
+      { path: [{ kind: 'landmark', ref: 'pharmacy' }, aisle('A1')] },
+    ]);
+    expect(r.landmarks[0].near_aisle).toBe('A5');
+  });
+
+  test('a walk with no aisles at all leaves near_aisle null', () => {
+    const r = assembleLayout([{ path: [{ kind: 'landmark', ref: 'pharmacy' }, zone('dairy')] }]);
+    expect(r.landmarks[0].near_aisle).toBeNull();
+  });
+});

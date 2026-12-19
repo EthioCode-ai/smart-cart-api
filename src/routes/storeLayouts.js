@@ -10,6 +10,10 @@ const { authenticate } = require('../middleware/auth');
 const { landmarksForFormat } = require('../utils/storeLandmarks');
 const { assembleLayout } = require('../utils/layoutAssembly');
 const {
+  zonesForFormat, applyPresumedWalls, backWallDepartments,
+  inferWallsFromStock, resolveWall, WALLS,
+} = require('../utils/storeZones');
+const {
   POINT_VALUES,
   awardPoints,
   checkFirstStoreBonus,
@@ -156,9 +160,68 @@ router.get('/:storeId/landmarks', async (req, res) => {
   }
 });
 
+// ── GET /api/store-layouts/:storeId/zones ───────────────────
+// The AREAS of a store, which store_aisles cannot hold: a Supercenter's
+// Clothing, Home and Electronics floor, and the fresh departments that run
+// along a wall rather than sitting between two aisles.
+//
+// A Neighborhood Market is deliberately offered no General Merchandise - it
+// has none, and showing a Clothing button would invite a wrong contribution.
+router.get('/:storeId/zones', async (req, res) => {
+  try {
+    const store = await query(
+      'SELECT id, name, format_key FROM stores WHERE id = $1', [req.params.storeId],
+    );
+    if (store.rows.length === 0) return errorResponse(res, 404, 'Store not found');
+    const formatKey = store.rows[0].format_key;
+
+    const { zones, groups, isPreset, hasGeneralMerchandise } = zonesForFormat(formatKey);
+
+    // What has already been recorded, so a contributor taps what is missing.
+    const known = await query(
+      'SELECT sections FROM store_layout WHERE store_id = $1', [req.params.storeId],
+    );
+    const recorded = new Map(
+      (known.rows[0]?.sections || []).map((z) => [z.zone_key, z]),
+    );
+
+    successResponse(res, {
+      store: { id: store.rows[0].id, name: store.rows[0].name, formatKey },
+      isPreset,
+      hasGeneralMerchandise,
+      // Group order drives the accordion on the contribution screen: Fresh
+      // first, then Apparel, Home, Electronics...
+      groups,
+      // The departments a shopper will find along the back wall of this format.
+      // Routing uses it to cut straight to the back instead of walking the grid.
+      backWall: backWallDepartments(formatKey),
+      zones: zones.map((z) => {
+        const r = recorded.get(z.key);
+        return {
+          ...z,
+          recorded: !!r,
+          // The wall shipped above is the CONVENTION for the format. Once a
+          // contributor walks it, observedWall carries what they actually saw.
+          observedWall: r?.wallSource === 'observed' ? r.wall : null,
+          positionIndex: r?.position_index ?? null,
+          nearAisle: r?.near_aisle ?? null,
+          seenIn: r?.seenIn ?? 0,
+        };
+      }),
+    });
+  } catch (error) {
+    console.error('Get zones error:', error);
+    errorResponse(res, 500, 'Failed to fetch zones');
+  }
+});
+
 // ── POST /api/store-layouts/:storeId/path ───────────────────
 // One walk: the stops a contributor passed, in order, one tap each.
-// Body: { path: [{ kind:'aisle'|'landmark', ref, side? }, ...] }
+// Body: { path: [{ kind:'aisle'|'landmark'|'zone', ref, side?, wall? }, ...] }
+//   side - which side of the walkway: left | right
+//   wall - which outer edge of the store: front | back | left | right | centre
+// A zone stop is how a shopper records "Dairy runs along the back wall" or
+// "Women's Clothing is this whole corner", neither of which is an aisle.
 router.post('/:storeId/path', async (req, res) => {
   try {
     const { storeId } = req.params;
@@ -169,8 +232,9 @@ router.post('/:storeId/path', async (req, res) => {
     }
     if (path.length > 200) return errorResponse(res, 400, 'Path too long');
 
-    const store = await query('SELECT id FROM stores WHERE id = $1', [storeId]);
+    const store = await query('SELECT id, format_key FROM stores WHERE id = $1', [storeId]);
     if (store.rows.length === 0) return errorResponse(res, 404, 'Store not found');
+    const formatKey = store.rows[0].format_key;
 
     const result = await transaction(async (client) => {
       await client.query(
@@ -186,8 +250,12 @@ router.post('/:storeId/path', async (req, res) => {
           WHERE store_id = $1 AND contribution_type = 'path' AND status = 'approved'`,
         [storeId],
       );
-      const layout = assembleLayout(
-        walks.rows.map((r) => ({ path: r.data?.path, userId: r.user_id })),
+      // Fill the format's convention into any wall nobody recorded, and label
+      // which walls were walked and which were assumed, so the client can draw
+      // an observed back wall differently from a presumed one.
+      const layout = applyPresumedWalls(
+        assembleLayout(walks.rows.map((r) => ({ path: r.data?.path, userId: r.user_id }))),
+        formatKey,
       );
 
       // Aisles: position and side only. Never create an aisle from a walk -
@@ -226,14 +294,19 @@ router.post('/:storeId/path', async (req, res) => {
       }
 
       // The assembled plan, for the client to draw without re-deriving it.
+      // sections has been an empty jsonb column since the table was created;
+      // zones are what it is for. They cannot go in store_aisles - a zone has
+      // no aisle number and spans a wall rather than sitting at one position.
       await client.query(
-        `INSERT INTO store_layout (store_id, aisles, points_of_interest, updated_at)
-         VALUES ($1, $2, $3, now())
+        `INSERT INTO store_layout (store_id, aisles, points_of_interest, sections, updated_at)
+         VALUES ($1, $2, $3, $4, now())
          ON CONFLICT (store_id) DO UPDATE SET
            aisles = EXCLUDED.aisles,
            points_of_interest = EXCLUDED.points_of_interest,
+           sections = EXCLUDED.sections,
            updated_at = now()`,
-        [storeId, JSON.stringify(layout.aisles), JSON.stringify(layout.landmarks)],
+        [storeId, JSON.stringify(layout.aisles), JSON.stringify(layout.landmarks),
+         JSON.stringify(layout.zones)],
       );
 
       return layout;
@@ -246,6 +319,10 @@ router.post('/:storeId/path', async (req, res) => {
       contributorCount: result.contributorCount,
       aislesPlaced: result.aisles.length,
       landmarksPlaced: result.landmarks.length,
+      zonesPlaced: result.zones.length,
+      // Which outer edges this store has now actually been walked along.
+      wallsObserved: result.wallsObserved,
+      backWallRecorded: result.byWall.back,
     });
   } catch (error) {
     console.error('Submit path error:', error);
@@ -262,7 +339,7 @@ router.get('/:storeId', async (req, res) => {
 
     // Verify store exists
     const storeCheck = await query(
-      'SELECT id, name, google_place_id FROM stores WHERE id = $1',
+      'SELECT id, name, google_place_id, format_key FROM stores WHERE id = $1',
       [storeId]
     );
 
@@ -333,6 +410,50 @@ router.get('/:storeId', async (req, res) => {
       departments: Object.values(aisle.departments),
     }));
 
+    // ── Walls: which outer edge of the store each aisle sits on ──────────
+    // A one-dimensional order with left/right sides describes ONE walkway. A
+    // Supercenter is a loop around the outer edges with a grid inside it, so
+    // the map needs to know which edge an aisle is on - above all the back
+    // wall, where the coolers put Dairy, Meat and Deli.
+    //
+    // Three sources of evidence, strongest first:
+    //   observed   - a contributor walked it and tapped the wall
+    //   inferred   - this store's own stock implies it (Store 100's A25-A29
+    //                hold fresh milk; A6 holds frozen fish, so it is centre)
+    //   convention - what a store of this format usually looks like
+    //
+    // Inference means walls work on day one, before anybody has contributed.
+    // It is per-store and not per-format for a reason: A1 is produce at Store
+    // 100 but fresh milk and cut meat at #2686, so the convention would be
+    // wrong there.
+    const stock = await query(
+      `SELECT sp.aisle_number, p.department, p.name
+         FROM store_prices sp JOIN products p ON p.barcode = sp.barcode
+        WHERE sp.store_id = $1 AND sp.aisle_number IS NOT NULL
+          AND p.is_age_restricted = FALSE`,
+      [storeId]
+    );
+    const inferred = inferWallsFromStock(stock.rows);
+
+    const assembled = await query(
+      'SELECT aisles, sections FROM store_layout WHERE store_id = $1', [storeId]
+    );
+    const observedByAisle = new Map(
+      (assembled.rows[0]?.aisles || [])
+        .filter((a) => a.wallSource === 'observed')
+        .map((a) => [a.aisle_number, a.wall])
+    );
+
+    const wallFor = (aisleNumber) => {
+      const key = String(aisleNumber || '').trim().toUpperCase();
+      const inf = inferred[key];
+      return resolveWall([
+        { wall: 'centre', wallSource: 'convention' },
+        inf && inf.wall ? { wall: inf.wall, wallSource: 'inferred', share: inf.share } : null,
+        observedByAisle.has(key) ? { wall: observedByAisle.get(key), wallSource: 'observed' } : null,
+      ]);
+    };
+
     // Get stats
     const statsResult = await query(
       `SELECT * FROM store_layout_stats WHERE store_id = $1`,
@@ -354,6 +475,12 @@ router.get('/:storeId', async (req, res) => {
       description: e.position_description,
       latitude: parseFloat(e.latitude) || null,
       longitude: parseFloat(e.longitude) || null,
+      // Where in the walk it sits and which aisle it is beside. A lat/long is
+      // useless indoors - 10-30 m of error inside a steel-framed store is
+      // wider than an aisle - so "past aisle 20" is what a shopper can use.
+      positionIndex: e.position_index ?? null,
+      nearAisle: e.near_aisle ?? null,
+      side: e.side ?? null,
       verifiedCount: e.verified_count,
     }));
 
@@ -365,7 +492,21 @@ router.get('/:storeId', async (req, res) => {
       },
       layout: {
         entrances,
-        aisles,
+        aisles: aisles.map((a) => ({ ...a, ...wallFor(a.aisleNumber) })),
+        // The store's outer edges, so the client can draw a perimeter loop
+        // rather than one straight corridor. Aisles the evidence does not
+        // place are simply absent rather than defaulted onto a wall.
+        walls: WALLS.reduce((acc, w) => {
+          acc[w] = Object.entries(inferred)
+            .filter(([aisleNumber, v]) => (observedByAisle.get(aisleNumber) || v.wall) === w)
+            .map(([aisleNumber]) => aisleNumber)
+            .sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+          return acc;
+        }, {}),
+        // Areas with no aisle number: a Supercenter's Clothing, Home and
+        // Electronics floor, and the fresh departments that run along a wall.
+        zones: assembled.rows[0]?.sections || [],
+        backWallDepartments: backWallDepartments(store.format_key),
         stats: {
           totalAisles: stats.total_aisles,
           mappedAisles: stats.mapped_aisles,

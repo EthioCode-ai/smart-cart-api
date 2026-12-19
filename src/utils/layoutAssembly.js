@@ -6,11 +6,31 @@
 // landmark, in the order the contributor passed them, with which side of the
 // walkway it was on. One tap per stop - no typing, no camera, no indoor GPS.
 //
-//   [ {kind:'landmark', ref:'main_entrance'},
+//   [ {kind:'landmark', ref:'main_entrance', wall:'front'},
 //     {kind:'aisle', ref:'AP1', side:'left'},
+//     {kind:'zone',  ref:'produce', wall:'right'},
 //     {kind:'aisle', ref:'AP3', side:'left'},
 //     {kind:'landmark', ref:'bakery_counter', side:'right'},
+//     {kind:'zone',  ref:'dairy', wall:'back'},
 //     {kind:'aisle', ref:'A19', side:'right'}, ... ]
+//
+// THREE KINDS OF STOP, NOT TWO
+//   aisle    - a numbered run in the grid, ordered, left or right of the walkway
+//   landmark - a point: the entrance, the pharmacy counter, the restrooms
+//   zone     - an AREA with no aisle number: Dairy along the back wall,
+//              Women's Clothing, Electronics. A Supercenter and a Target are
+//              mostly zones by floor area, and store_aisles cannot hold them.
+//
+// THE WALL DIMENSION
+// An order with left/right sides describes ONE walkway. A real Supercenter is
+// a loop around the outer edges with a grid inside it, so each stop also
+// carries which outer edge it sits on: front, back, left, right, or centre for
+// the interior. This is what makes Dairy's back wall expressible, and it has a
+// routing consequence - a back-wall department is reached from the far end of
+// any centre aisle, so a route can cut to it instead of walking the sequence.
+// Walls are voted on exactly like sides, and a stop nobody recorded a wall for
+// comes back with wall:null rather than a guess; storeZones.applyPresumedWalls
+// fills the format's convention in afterwards and labels it as one.
 //
 // WHY A FRACTION, NOT A RANK
 // Walks differ in length: one contributor maps the whole store, another only
@@ -31,11 +51,36 @@
 // walk is not presented with the same confidence as one built from ten.
 // ============================================================
 
+// Mirrors storeZones.WALLS. Duplicated rather than imported so this module
+// stays free of store-format knowledge: it assembles walks, it does not know
+// what a Supercenter is.
+const WALLS = ['front', 'back', 'left', 'right', 'centre'];
+
 const median = (nums) => {
   const s = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
+
+/**
+ * The nearest aisle to a landmark or zone.
+ *
+ * A plain majority vote is wrong here. If one walk meets Produce one stop from
+ * AP1 and another meets it three stops from A19, both have one vote and the
+ * tie breaks alphabetically to A19 - telling the shopper "Produce, near aisle
+ * A19" when AP1 is the aisle beside it. So votes are counted first and ties
+ * broken by the closest sighting, not by name.
+ */
+function nearestAisle(entries) {
+  if (!entries || entries.length === 0) return null;
+  const agg = new Map();
+  for (const { ref, dist } of entries) {
+    const cur = agg.get(ref) || { count: 0, best: Infinity };
+    agg.set(ref, { count: cur.count + 1, best: Math.min(cur.best, dist) });
+  }
+  return [...agg.entries()]
+    .sort((a, b) => b[1].count - a[1].count || a[1].best - b[1].best || a[0].localeCompare(b[0]))[0][0];
+}
 
 /** The commonest value, with ties broken deterministically. */
 function majority(values) {
@@ -50,15 +95,23 @@ function majority(values) {
   return { value: sorted[0][0], agreement: sorted[0][1] / total };
 }
 
+const KINDS = ['aisle', 'landmark', 'zone'];
+
 function normalisePath(path) {
   if (!Array.isArray(path)) return [];
   return path
     .filter((s) => s && typeof s.ref === 'string' && s.ref.trim())
-    .map((s) => ({
-      kind: s.kind === 'landmark' ? 'landmark' : 'aisle',
-      ref: s.kind === 'landmark' ? String(s.ref).trim().toLowerCase() : String(s.ref).trim().toUpperCase(),
-      side: ['left', 'right', 'front', 'back'].includes(s.side) ? s.side : null,
-    }));
+    .map((s) => {
+      const kind = KINDS.includes(s.kind) ? s.kind : 'aisle';
+      return {
+        kind,
+        // Aisle numbers are upper-case (A19, AP1); landmark and zone keys are
+        // lower-case slugs matching storeLandmarks and storeZones.
+        ref: kind === 'aisle' ? String(s.ref).trim().toUpperCase() : String(s.ref).trim().toLowerCase(),
+        side: ['left', 'right', 'front', 'back'].includes(s.side) ? s.side : null,
+        wall: WALLS.includes(s.wall) ? s.wall : null,
+      };
+    });
 }
 
 /**
@@ -80,14 +133,15 @@ function assembleLayout(walks) {
     const n = walk.path.length;
     walk.path.forEach((stop, i) => {
       const key = `${stop.kind}|${stop.ref}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: stop.ref, fractions: [], sides: [], near: [], users: new Set() });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: stop.ref, fractions: [], sides: [], walls: [], near: [], users: new Set() });
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
       // rather than letting it claim position 0 and outrank real sequences.
       e.fractions.push(n === 1 ? 0.5 : i / (n - 1));
       if (stop.side) e.sides.push(stop.side);
+      if (stop.wall) e.walls.push(stop.wall);
       if (walk.userId) e.users.add(walk.userId);
-      if (stop.kind === 'landmark') {
+      if (stop.kind === 'landmark' || stop.kind === 'zone') {
         // Nearest aisle in the same walk, for "Pharmacy, past aisle 20".
         let best = null; let bestDist = Infinity;
         walk.path.forEach((other, j) => {
@@ -95,7 +149,7 @@ function assembleLayout(walks) {
           const d = Math.abs(j - i);
           if (d < bestDist) { bestDist = d; best = other.ref; }
         });
-        if (best) e.near.push(best);
+        if (best) e.near.push({ ref: best, dist: bestDist });
       }
     });
   }
@@ -112,26 +166,45 @@ function assembleLayout(walks) {
 
   const aisles = [];
   const landmarks = [];
+  const zones = [];
+  // ref -> wall, so the caller can ask "what is on the back wall of this store"
+  // without walking three arrays.
+  const byWall = { front: [], back: [], left: [], right: [], centre: [], unknown: [] };
+
   scored.forEach((e, index) => {
     const side = majority(e.sides);
+    const wall = majority(e.walls);
     const position = index + 1;
+    byWall[wall.value || 'unknown'].push(e.ref);
+
+    const common = {
+      position_index: position,
+      side: side.value,
+      sideAgreement: Number(side.agreement.toFixed(2)),
+      wall: wall.value,
+      wallAgreement: Number(wall.agreement.toFixed(2)),
+      seenIn: e.seenIn,
+      contributors: e.users.size,
+    };
+
     if (e.kind === 'aisle') {
-      aisles.push({
-        aisle_number: e.ref,
-        position_index: position,
-        side: side.value,
-        sideAgreement: Number(side.agreement.toFixed(2)),
-        seenIn: e.seenIn,
-        contributors: e.users.size,
+      aisles.push({ aisle_number: e.ref, ...common });
+    } else if (e.kind === 'zone') {
+      // A zone is a RUN, not a point: Dairy spans the back wall. Reporting the
+      // earliest and latest fraction it was ever met at lets the map draw it as
+      // a band rather than a dot, which a single position_index cannot.
+      zones.push({
+        zone_key: e.ref,
+        ...common,
+        spanFrom: Number(Math.min(...e.fractions).toFixed(2)),
+        spanTo: Number(Math.max(...e.fractions).toFixed(2)),
+        near_aisle: nearestAisle(e.near),
       });
     } else {
       landmarks.push({
         entrance_type: e.ref,
-        position_index: position,
-        side: side.value,
-        near_aisle: majority(e.near).value,
-        seenIn: e.seenIn,
-        contributors: e.users.size,
+        ...common,
+        near_aisle: nearestAisle(e.near),
       });
     }
   });
@@ -142,9 +215,14 @@ function assembleLayout(walks) {
   return {
     aisles,
     landmarks,
+    zones,
+    byWall,
+    // The outer edges a shopper actually walked. Empty until someone records a
+    // wall, which is the honest answer for every store we hold today.
+    wallsObserved: WALLS.filter((w) => byWall[w].length > 0),
     walkCount: list.length,
     contributorCount: contributors.size,
   };
 }
 
-module.exports = { assembleLayout, normalisePath, majority };
+module.exports = { assembleLayout, normalisePath, majority, nearestAisle, WALLS, KINDS };
