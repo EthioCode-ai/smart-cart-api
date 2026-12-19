@@ -13,6 +13,7 @@ const {
   zonesForFormat, applyPresumedWalls, backWallDepartments,
   inferWallsFromStock, resolveWall, WALLS,
 } = require('../utils/storeZones');
+const { routeOrder } = require('../utils/routeOrder');
 const {
   POINT_VALUES,
   awardPoints,
@@ -157,6 +158,99 @@ router.get('/:storeId/landmarks', async (req, res) => {
   } catch (error) {
     console.error('Get landmarks error:', error);
     errorResponse(res, 500, 'Failed to fetch landmarks');
+  }
+});
+
+// ── POST /api/store-layouts/:storeId/walk ───────────────────
+// Put a basket in walking order for one store.
+//
+// The ordering lives here and not in the app on purpose: routeOrder and
+// storeZones carry the wall inference and the perimeter loop, and duplicating
+// a hundred lines of that into an untested client would drift from it within a
+// release. The app sends barcodes and renders what comes back.
+//
+// Body: { barcodes: ['0001', ...] }  (max 200)
+router.post('/:storeId/walk', async (req, res) => {
+  try {
+    const { storeId } = req.params;
+    const barcodes = Array.isArray(req.body?.barcodes)
+      ? [...new Set(req.body.barcodes.filter((b) => typeof b === 'string' && b.trim()).map((b) => b.trim()))]
+      : [];
+    if (barcodes.length === 0) return errorResponse(res, 400, 'No items to route');
+    if (barcodes.length > 200) return errorResponse(res, 400, 'Too many items');
+
+    const store = await query('SELECT id, name, format_key FROM stores WHERE id = $1', [storeId]);
+    if (store.rows.length === 0) return errorResponse(res, 404, 'Store not found');
+    const formatKey = store.rows[0].format_key;
+
+    // Where this store keeps each of the requested items. aisle_number is
+    // per-store, which is the whole reason the route differs between #100 and
+    // #2686 even for the same shopping list.
+    const found = await query(
+      `SELECT p.barcode, p.name, p.department, p.image_url, sp.aisle_number
+         FROM products p
+         LEFT JOIN store_prices sp ON sp.barcode = p.barcode AND sp.store_id = $2
+        WHERE p.barcode = ANY($1::text[]) AND p.is_age_restricted = FALSE`,
+      [barcodes, storeId],
+    );
+
+    // Walls for this store, from its own stock. Inference means a shopper gets
+    // a perimeter route on day one, before anyone has mapped the store.
+    const stock = await query(
+      `SELECT sp.aisle_number, p.department, p.name
+         FROM store_prices sp JOIN products p ON p.barcode = sp.barcode
+        WHERE sp.store_id = $1 AND sp.aisle_number IS NOT NULL
+          AND p.is_age_restricted = FALSE`,
+      [storeId],
+    );
+    const inferred = inferWallsFromStock(stock.rows);
+
+    const assembled = await query(
+      'SELECT aisles FROM store_layout WHERE store_id = $1', [storeId],
+    );
+    const observed = new Map(
+      (assembled.rows[0]?.aisles || [])
+        .filter((a) => a.wallSource === 'observed')
+        .map((a) => [a.aisle_number, a.wall]),
+    );
+    // Observed beats inferred; routeOrder puts anything unplaced with the grid.
+    const wallOf = {};
+    for (const [aisle, v] of Object.entries(inferred)) if (v.wall) wallOf[aisle] = v.wall;
+    for (const [aisle, w] of observed) wallOf[aisle] = w;
+
+    const routed = routeOrder(
+      found.rows.map((r) => ({
+        barcode: r.barcode,
+        name: r.name,
+        department: r.department,
+        imageUrl: r.image_url,
+        aisle: r.aisle_number,
+      })),
+      { wallOf },
+    );
+
+    // Items the catalogue has but this store does not stock, or stocks without
+    // an aisle. Saying so is more use than placing them somewhere invented.
+    const unplaced = routed.items.filter((i) => !i.aisleLocated);
+    const missing = barcodes.filter((b) => !found.rows.some((r) => r.barcode === b));
+
+    successResponse(res, {
+      store: { id: store.rows[0].id, name: store.rows[0].name, formatKey },
+      items: routed.items,
+      // front -> right -> back -> centre, as this basket actually touches them.
+      wallsUsed: routed.wallsUsed,
+      located: routed.located,
+      unlocated: routed.unlocated,
+      // Which way round the loop runs is still a convention until a shopper
+      // walks the store; the app should not call this a verified route.
+      routeIsConvention: routed.wallOrderIsConvention !== false,
+      unplaced: unplaced.map((i) => i.barcode),
+      notStocked: missing,
+      backWallDepartments: backWallDepartments(formatKey),
+    });
+  } catch (error) {
+    console.error('Walk route error:', error);
+    errorResponse(res, 500, 'Failed to build a walking route');
   }
 });
 
