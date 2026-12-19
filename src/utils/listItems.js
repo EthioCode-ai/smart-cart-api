@@ -141,12 +141,30 @@ async function attachResolvedProducts(db, items, { storeId, cap = 40 } = {}) {
     try {
       const p = await resolveIngredient(db, name, { storeId, minTier: 3 });
       if (!p) return;
+
+      // The aisle too, not just the identity. listItemSelect joins store_prices
+      // through the item's OWN barcode, so a typed row resolved by name had no
+      // aisle - which left walk order working for only the handful of items
+      // that were scanned rather than typed.
+      let aisle = null;
+      if (storeId && p.barcode) {
+        try {
+          const a = await db.query(
+            'SELECT aisle_number FROM store_prices WHERE store_id = $1 AND barcode = $2',
+            [storeId, p.barcode],
+          );
+          aisle = a.rows[0]?.aisle_number || null;
+        } catch (e) { /* aisle is a bonus; never fail the list for it */ }
+      }
+
       for (const row of rows) {
         row.resolvedBarcode = p.barcode || null;
         row.resolvedName = p.name || null;
         if (!row.imageUrl && p.image_url) row.imageUrl = p.image_url;
         if (row.subcategory === null && p.subcategory) row.subcategory = p.subcategory;
         if (row.productType === null && p.product_type) row.productType = p.product_type;
+        // Only fill a blank: the row's own observed aisle always wins.
+        if (!row.aisle && aisle) row.aisle = aisle;
       }
     } catch (e) {
       // A resolver failure must never fail the list itself.

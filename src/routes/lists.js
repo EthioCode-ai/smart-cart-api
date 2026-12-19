@@ -10,6 +10,7 @@ const { generateShareCode } = require('../utils/helpers');
 const allergenOverrideService = require('../services/allergenOverrideService');
 const { listItemSelect, mapListItem, attachResolvedProducts } = require('../utils/listItems');
 const { cleanListTitle } = require('../utils/listTitle');
+const { routeOrder } = require('../utils/routeOrder');
 
 const router = express.Router();
 
@@ -64,6 +65,19 @@ router.get('/', async (req, res) => {
     // Typed rows carry no barcode, so the app cannot open them. Resolve the
     // names once for the whole payload before grouping.
     await attachResolvedProducts({ query }, Object.values(itemsByListId).flat(), { storeId: storeId || null });
+
+    // Walk order. Stamped per item, NOT applied to the array: the existing
+    // order is department-grouped and the client decides which view to show.
+    // Only meaningful with a storeId, since the aisle is that store's.
+    for (const key of Object.keys(itemsByListId)) {
+      const r = routeOrder(itemsByListId[key]);
+      const byId = new Map(r.items.map((i) => [i.id, i]));
+      itemsByListId[key] = itemsByListId[key].map((i) => ({
+        ...i,
+        walkOrder: byId.get(i.id)?.walkOrder ?? null,
+        aisleLocated: byId.get(i.id)?.aisleLocated ?? false,
+      }));
+    }
 
     // 4. Merge items into lists
     const lists = listRows.map(row => {
@@ -165,6 +179,12 @@ router.get('/:id', async (req, res) => {
 
     const items = itemsResult.rows.map(mapListItem);
     await attachResolvedProducts({ query }, items, { storeId: storeId || null });
+    const route = routeOrder(items);
+    const walkById = new Map(route.items.map((i) => [i.id, i]));
+    for (const i of items) {
+      i.walkOrder = walkById.get(i.id)?.walkOrder ?? null;
+      i.aisleLocated = walkById.get(i.id)?.aisleLocated ?? false;
+    }
 
     // Calculate totals
     const totalCost = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
