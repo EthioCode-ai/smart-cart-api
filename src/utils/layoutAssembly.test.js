@@ -286,9 +286,13 @@ describe('nearestAisle', () => {
 describe('aisle ends', () => {
   const at = (ref, end) => ({ kind: 'aisle', ref, end });
 
-  test('normalisePath keeps near and far, and rejects anything else', () => {
-    expect(normalisePath([at('A19', 'near')])[0].end).toBe('near');
-    expect(normalisePath([at('A19', 'far')])[0].end).toBe('far');
+  test('normalisePath keeps front and back, and rejects anything else', () => {
+    expect(normalisePath([at('A19', 'front')])[0].end).toBe('front');
+    expect(normalisePath([at('A19', 'back')])[0].end).toBe('back');
+    // 'near' and 'far' were walk-relative and meant opposite ends to two
+    // shoppers entering by different doors. They are not a vocabulary.
+    expect(normalisePath([at('A19', 'near')])[0].end).toBeNull();
+    expect(normalisePath([at('A19', 'far')])[0].end).toBeNull();
     expect(normalisePath([at('A19', 'middle')])[0].end).toBeNull();
     expect(normalisePath([{ kind: 'aisle', ref: 'A19' }])[0].end).toBeNull();
   });
@@ -303,41 +307,55 @@ describe('aisle ends', () => {
   });
 
   test('both ends of one aisle are scored separately, not averaged away', () => {
-    // Walk in at the near end of A19, cross the shop, come back at its far end.
+    // In at the front end of A19, down to the back wall, out at its back end.
     const r = assembleLayout([{ path: [
-      at('A19', 'near'), { kind: 'zone', ref: 'dairy' }, at('A19', 'far'),
+      at('A19', 'front'), { kind: 'zone', ref: 'dairy' }, at('A19', 'back'),
     ] }]);
     const a19 = r.aisles.find((a) => a.aisle_number === 'A19');
-    expect(a19.nearEndAt).toBeCloseTo(0, 2);
-    expect(a19.farEndAt).toBeCloseTo(1, 2);
+    expect(a19.frontEndAt).toBeCloseTo(0, 2);
+    expect(a19.backEndAt).toBeCloseTo(1, 2);
     expect(a19.endsSeen).toBe(2);
+  });
+
+  test('two shoppers entering by opposite doors agree on which end is which', () => {
+    // THE BUG THE RENAME FIXES. One enters at the front, one at the back.
+    // Under near/far both tapped 'near' for physically opposite ends.
+    const r = assembleLayout([
+      { path: [at('A19', 'front'), { kind: 'zone', ref: 'dairy' }, at('A19', 'back')], userId: 'u1' },
+      { path: [at('A19', 'back'), { kind: 'zone', ref: 'dairy' }, at('A19', 'front')], userId: 'u2' },
+    ]);
+    const a19 = r.aisles.find((a) => a.aisle_number === 'A19');
+    // Each end still has two sightings; they describe the same two ends.
+    expect(a19.endsSeen).toBe(4);
+    expect(a19.frontEndAt).not.toBeNull();
+    expect(a19.backEndAt).not.toBeNull();
   });
 
   test('entryEnd names the end a walk reaches first', () => {
     const r = assembleLayout([{ path: [
-      at('A19', 'near'), { kind: 'zone', ref: 'dairy' }, at('A19', 'far'),
+      at('A19', 'front'), { kind: 'zone', ref: 'dairy' }, at('A19', 'back'),
     ] }]);
-    expect(r.aisles[0].entryEnd).toBe('near');
+    expect(r.aisles[0].entryEnd).toBe('front');
   });
 
-  test('entryEnd flips when the store is walked from the other end', () => {
+  test('entryEnd flips for a shopper who comes in at the back', () => {
     const r = assembleLayout([{ path: [
-      at('A19', 'far'), { kind: 'zone', ref: 'dairy' }, at('A19', 'near'),
+      at('A19', 'back'), { kind: 'zone', ref: 'dairy' }, at('A19', 'front'),
     ] }]);
-    expect(r.aisles[0].entryEnd).toBe('far');
+    expect(r.aisles[0].entryEnd).toBe('back');
   });
 
   test('an aisle nobody gave an end for reports nulls, not a guess', () => {
     const r = assembleLayout([{ path: [aisle('A1'), aisle('A2')] }]);
-    expect(r.aisles[0].nearEndAt).toBeNull();
-    expect(r.aisles[0].farEndAt).toBeNull();
+    expect(r.aisles[0].frontEndAt).toBeNull();
+    expect(r.aisles[0].backEndAt).toBeNull();
     expect(r.aisles[0].entryEnd).toBeNull();
     expect(r.aisles[0].endsSeen).toBe(0);
   });
 
   test('one end alone is still enough to say where to go in', () => {
-    const r = assembleLayout([{ path: [at('A19', 'far'), aisle('A20')] }]);
-    expect(r.aisles.find((a) => a.aisle_number === 'A19').entryEnd).toBe('far');
+    const r = assembleLayout([{ path: [at('A19', 'back'), aisle('A20')] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A19').entryEnd).toBe('back');
   });
 });
 
@@ -487,5 +505,117 @@ describe('lane identity comes from geometry, not from the name', () => {
     // other, and the count makes the split visible instead of hiding it.
     expect(r.lanes.length).toBeGreaterThanOrEqual(1);
     expect(r.lanes.every((l) => l.between.length === 2)).toBe(true);
+  });
+});
+
+// ============================================================
+// Anchoring a walk to what is already pinned
+// ============================================================
+const { anchorWalk } = require('./layoutAssembly');
+
+describe('anchorWalk', () => {
+  test('no anchors leaves the walk self-scored', () => {
+    const r = anchorWalk([0, 0.5, 1], []);
+    expect(r.scores).toEqual([0, 0.5, 1]);
+    expect(r.anchoredOn).toBe(0);
+  });
+
+  test('one anchor shifts the walk but never stretches it', () => {
+    // Stretching from a single point would be invention: one pin says where
+    // the walk sits, nothing about how much of the shop it covers.
+    const r = anchorWalk([0, 0.5, 1], [{ at: 0, known: 0.6 }]);
+    expect(r.scores).toEqual([0.6, 1.1, 1.6]);
+    expect(r.anchoredOn).toBe(1);
+  });
+
+  test('two anchors stretch a short walk onto the span it really covers', () => {
+    // A walk over the last third of the shop scores itself 0..1; the anchors
+    // say those stops are really at 0.6 and 1.0.
+    const r = anchorWalk([0, 0.5, 1], [{ at: 0, known: 0.6 }, { at: 1, known: 1.0 }]);
+    expect(r.scores[0]).toBeCloseTo(0.6, 2);
+    expect(r.scores[1]).toBeCloseTo(0.8, 2);
+    expect(r.scores[2]).toBeCloseTo(1.0, 2);
+    expect(r.anchoredOn).toBe(2);
+  });
+
+  test('anchors stacked at one spot fall back to shifting, not a divide by zero', () => {
+    const r = anchorWalk([0, 0.5, 1], [{ at: 0.5, known: 0.5 }, { at: 0.5, known: 0.5 }]);
+    expect(r.scores.every(Number.isFinite)).toBe(true);
+  });
+
+  test('a walk that disagrees with its anchors is fitted, not snapped', () => {
+    // Least squares over three anchors: no single one dictates the result.
+    const r = anchorWalk([0, 0.5, 1], [
+      { at: 0, known: 0 }, { at: 0.5, known: 0.5 }, { at: 1, known: 1 },
+    ]);
+    expect(r.scores[1]).toBeCloseTo(0.5, 2);
+  });
+});
+
+describe('a partial walk does not reorder the shop', () => {
+  const A = (r) => ({ kind: 'aisle', ref: r });
+  const full = [A('A1'), A('A5'), A('A10'), A('A15'), A('A20'), A('A25'), A('A30')];
+  const partial = [A('A20'), A('A25'), A('A30')];
+
+  const anchorsFrom = (layout) => {
+    const n = layout.aisles.length;
+    const out = {};
+    layout.aisles.forEach((a) => { out[a.aisle_number] = (a.position_index - 1) / (n - 1); });
+    return out;
+  };
+
+  test('without anchors a 3-aisle walk drags A20 ahead of A15', () => {
+    // The behaviour being fixed, pinned so it cannot quietly come back.
+    const r = assembleLayout([{ path: full, userId: 'u1' }, { path: partial, userId: 'u2' }]);
+    const order = r.aisles.map((a) => a.aisle_number);
+    expect(order.indexOf('A20')).toBeLessThan(order.indexOf('A15'));
+  });
+
+  test('with anchors the order holds', () => {
+    const first = assembleLayout([{ path: full, userId: 'u1' }]);
+    const r = assembleLayout(
+      [{ path: full, userId: 'u1' }, { path: partial, userId: 'u2' }],
+      { anchors: anchorsFrom(first) },
+    );
+    expect(r.aisles.map((a) => a.aisle_number))
+      .toEqual(['A1', 'A5', 'A10', 'A15', 'A20', 'A25', 'A30']);
+  });
+
+  test('the partial walk still counts as a sighting of what it covered', () => {
+    const first = assembleLayout([{ path: full, userId: 'u1' }]);
+    const r = assembleLayout(
+      [{ path: full, userId: 'u1' }, { path: partial, userId: 'u2' }],
+      { anchors: anchorsFrom(first) },
+    );
+    expect(r.aisles.find((a) => a.aisle_number === 'A20').seenIn).toBe(2);
+    expect(r.aisles.find((a) => a.aisle_number === 'A1').seenIn).toBe(1);
+  });
+
+  test('anchoredWalks reports how many walks could be tied to known ground', () => {
+    const first = assembleLayout([{ path: full, userId: 'u1' }]);
+    const r = assembleLayout(
+      [{ path: full, userId: 'u1' }, { path: partial, userId: 'u2' }],
+      { anchors: anchorsFrom(first) },
+    );
+    expect(r.anchoredWalks).toBe(2);
+    // A store nobody has pinned yet anchors nothing, and says so.
+    expect(assembleLayout([{ path: full }]).anchoredWalks).toBe(0);
+  });
+
+  test('an entrance pinned at 0 anchors a walk that starts there', () => {
+    const r = assembleLayout(
+      [{ path: [{ kind: 'landmark', ref: 'grocery_entrance' }, A('A1'), A('A5')] }],
+      { anchors: { grocery_entrance: 0 } },
+    );
+    expect(r.landmarks[0].position_index).toBe(1);
+  });
+
+  test('a walk sharing no stop with the known plan is left self-scored', () => {
+    const r = assembleLayout(
+      [{ path: [A('Z1'), A('Z2')] }],
+      { anchors: { A1: 0, A30: 1 } },
+    );
+    expect(r.anchoredWalks).toBe(0);
+    expect(r.aisles).toHaveLength(2);
   });
 });

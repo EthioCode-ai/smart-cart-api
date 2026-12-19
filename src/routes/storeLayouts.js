@@ -14,6 +14,7 @@ const {
   inferWallsFromStock, resolveWall, WALLS,
 } = require('../utils/storeZones');
 const { routeOrder } = require('../utils/routeOrder');
+const { buildGraph, routeThrough, nodeId } = require('../utils/layoutGraph');
 const {
   POINT_VALUES,
   awardPoints,
@@ -221,6 +222,37 @@ router.post('/:storeId/walk', async (req, res) => {
     for (const [aisle, v] of Object.entries(inferred)) if (v.wall) wallOf[aisle] = v.wall;
     for (const [aisle, w] of observed) wallOf[aisle] = w;
 
+    // ── Navigation proper, when the shop has been mapped ──────────────
+    // routeOrder sorts a basket; it cannot say which END of an aisle to go in
+    // by, cannot use a lane, and does not know which door you came in. When
+    // there is a layout to walk, the graph answers all three.
+    const sections = assembled.rows[0]?.sections || [];
+    const graphLayout = {
+      aisles: assembled.rows[0]?.aisles || [],
+      lanes: sections.filter((x) => x.kind === 'lane'),
+      landmarks: (assembled.rows[0]?.points_of_interest || []),
+    };
+    let navigation = null;
+    if (graphLayout.aisles.length) {
+      const graph = buildGraph(graphLayout);
+      // The door the shopper came in by anchors everything downstream.
+      const wanted = typeof req.body?.entrance === 'string' ? req.body.entrance : null;
+      const doors = [...graph.nodes.values()].filter((n) => n.kind === 'door');
+      const start = (wanted && graph.nodes.has(nodeId('door', wanted, 'front')))
+        ? nodeId('door', wanted, 'front')
+        : (doors[0]?.id || null);
+      if (start) {
+        const aisleRefs = [...new Set(found.rows.map((r) => r.aisle_number).filter(Boolean))];
+        const r = routeThrough(graph, start, aisleRefs);
+        navigation = {
+          ...r,
+          entrance: graph.nodes.get(start)?.ref || null,
+          entranceWasChosen: !!wanted,
+          doorsAvailable: doors.map((d) => d.ref),
+        };
+      }
+    }
+
     const routed = routeOrder(
       found.rows.map((r) => ({
         barcode: r.barcode,
@@ -250,6 +282,10 @@ router.post('/:storeId/walk', async (req, res) => {
       unplaced: unplaced.map((i) => i.barcode),
       notStocked: missing,
       backWallDepartments: backWallDepartments(formatKey),
+      // Turn-by-turn through the mapped shop: which aisle, which END of it,
+      // and the steps between. Null when the store has no layout yet, in
+      // which case `items` above is still a usable aisle-sorted list.
+      navigation,
       // Lanes the shopper can take between the front and the back.
       lanes: (assembled.rows[0]?.sections || [])
         .filter((x) => x.kind === 'lane')
@@ -351,11 +387,28 @@ router.post('/:storeId/path', async (req, res) => {
           WHERE store_id = $1 AND contribution_type = 'path' AND status = 'approved'`,
         [storeId],
       );
+      // What this store already agrees on, as ref -> 0..1. A later walk that
+      // covers only part of the shop is stretched onto this instead of
+      // scoring itself 0..1 and dragging its first aisle to the front.
+      const known = await client.query(
+        'SELECT aisles, points_of_interest FROM store_layout WHERE store_id = $1', [storeId],
+      );
+      const pinned = [
+        ...(known.rows[0]?.aisles || []).map((a) => [a.aisle_number, a.position_index]),
+        ...(known.rows[0]?.points_of_interest || []).map((l) => [l.entrance_type, l.position_index]),
+      ].filter(([ref, idx]) => ref && typeof idx === 'number');
+      const maxIdx = pinned.reduce((m, [, i]) => Math.max(m, i), 0);
+      const anchors = {};
+      if (maxIdx > 1) for (const [ref, idx] of pinned) anchors[ref] = (idx - 1) / (maxIdx - 1);
+
       // Fill the format's convention into any wall nobody recorded, and label
       // which walls were walked and which were assumed, so the client can draw
       // an observed back wall differently from a presumed one.
       const layout = applyPresumedWalls(
-        assembleLayout(walks.rows.map((r) => ({ path: r.data?.path, userId: r.user_id }))),
+        assembleLayout(
+          walks.rows.map((r) => ({ path: r.data?.path, userId: r.user_id })),
+          { anchors },
+        ),
         formatKey,
       );
 
@@ -431,6 +484,9 @@ router.post('/:storeId/path', async (req, res) => {
       // Aisles a contributor gave an end for, which is what makes a
       // serpentine route possible rather than a there-and-back one.
       aisleEndsPlaced: result.aisles.filter((a) => a.entryEnd).length,
+      // Walks that could be tied to ground already pinned. If this stays at
+      // zero the plan is fragments stitched together, not one agreed map.
+      anchoredWalks: result.anchoredWalks,
       // Which outer edges this store has now actually been walked along.
       wallsObserved: result.wallsObserved,
       backWallRecorded: result.byWall.back,

@@ -102,9 +102,15 @@ const KINDS = ['aisle', 'landmark', 'zone', 'lane'];
 // An aisle has two ends and the model used to treat it as a dot. Which end a
 // shopper stands at is what makes a serpentine route possible - down 19, up
 // 21, down 23 - instead of trudging back to the front after every aisle.
-//   near - the end the shopper met first on this walk
-//   far  - the other end, after walking its length
-const ENDS = ['near', 'far'];
+//
+// ANCHORED TO THE BUILDING, NOT TO THE WALKER.
+// These were 'near' and 'far', meaning the end met first on that walk. That
+// is not a definition of anything in the shop: enter by the Grocery door and
+// A1.near is its front end, enter by Garden and A1.near is its BACK end. Two
+// contributors then record the same word for opposite ends and the median
+// blends contradictory positions into mush. The tills are always at the
+// front, so every shopper can name these the same way.
+const ENDS = ['front', 'back'];
 
 /**
  * The identity of a lane: the two runs it separates, as "A1|B1".
@@ -141,6 +147,49 @@ function normalisePath(path) {
 }
 
 /**
+ * Put one walk's stops on the shared scale of the whole shop.
+ *
+ * A walk is scored as a fraction of ITSELF, which is right for the first
+ * walk and wrong for every one after it. A shopper who maps only the dairy
+ * corner scores its first aisle 0.0 - "the first aisle in the shop" - and
+ * drags it to the front of the plan, reordering aisles nobody re-walked.
+ * Measured: adding a 3-aisle partial walk moved A20 ahead of A15.
+ *
+ * So when stops in this walk ALREADY have known positions - pinned by an
+ * earlier contributor, or by the entrance the walk started at - the walk is
+ * stretched and shifted to line those up. Two anchors give a full fit; one
+ * gives an origin to hang the walk from; none leaves it self-scored, which
+ * is correct because nothing is yet known to disagree with.
+ *
+ * @param {number[]} local   fractions within this walk, 0..1
+ * @param {Array<{at: number, known: number}>} fixed  local vs known position
+ * @returns {{scores: number[], anchoredOn: number}}
+ */
+function anchorWalk(local, fixed) {
+  if (!fixed || fixed.length === 0) return { scores: local, anchoredOn: 0 };
+
+  if (fixed.length === 1) {
+    // One anchor fixes WHERE the walk sits but not how much of the shop it
+    // covers. Shifting alone is honest; stretching from one point would be
+    // invention.
+    const shift = fixed[0].known - fixed[0].at;
+    return { scores: local.map((v) => v + shift), anchoredOn: 1 };
+  }
+
+  // Two or more: least-squares fit of local -> known, so a walk covering a
+  // quarter of the shop occupies a quarter of the scale instead of all of it.
+  const n = fixed.length;
+  const mx = fixed.reduce((a, f) => a + f.at, 0) / n;
+  const my = fixed.reduce((a, f) => a + f.known, 0) / n;
+  let num = 0; let den = 0;
+  for (const f of fixed) { num += (f.at - mx) * (f.known - my); den += (f.at - mx) ** 2; }
+  // Anchors all at the same spot carry no scale; fall back to shifting.
+  const slope = den === 0 ? 1 : num / den;
+  const intercept = my - slope * mx;
+  return { scores: local.map((v) => slope * v + intercept), anchoredOn: n };
+}
+
+/**
  * Assemble walks into positions.
  *
  * @param {Array<{path: Array, userId?: string}>} walks
@@ -148,15 +197,34 @@ function normalisePath(path) {
  *   aisles:    [{ aisle_number, position_index, side, sideAgreement, seenIn }]
  *   landmarks: [{ entrance_type, position_index, side, near_aisle, seenIn }]
  */
-function assembleLayout(walks) {
+function assembleLayout(walks, opts) {
   const list = (Array.isArray(walks) ? walks : [])
     .map((w) => ({ path: normalisePath(w?.path), userId: w?.userId || null }))
     .filter((w) => w.path.length > 0);
 
   // ref -> { fractions:[], sides:[], neighbours:[] }
+  // Positions already agreed for this store, as ref -> 0..1. Lets a later,
+  // partial walk be placed against what is already known instead of
+  // pretending it covers the whole shop.
+  const anchors = (opts && opts.anchors) || {};
+  const haveAnchors = Object.keys(anchors).length > 0;
+
   const stops = new Map();
   for (const walk of list) {
     const n = walk.path.length;
+
+    // Score locally first, then stretch onto the shared scale.
+    const local = walk.path.map((_, i) => (n === 1 ? 0.5 : i / (n - 1)));
+    const fixed = [];
+    if (haveAnchors) {
+      walk.path.forEach((stop, i) => {
+        const known = anchors[stop.ref];
+        if (typeof known === 'number') fixed.push({ at: local[i], known });
+      });
+    }
+    const { scores: walkScores, anchoredOn } = anchorWalk(local, fixed);
+    walk.anchoredOn = anchoredOn;
+
     walk.path.forEach((stop, i) => {
       // A LANE IS IDENTIFIED BY WHAT IT DIVIDES, NOT BY ITS NAME.
       // A wide shop has two or three lanes cutting the grid. Keyed on the
@@ -171,17 +239,17 @@ function assembleLayout(walks) {
         if (pair) identity = pair;
       }
       const key = `${stop.kind}|${identity}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { near: [], far: [] }, between: [], connects: [], names: [] });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [] });
       if (stop.kind === 'lane') stops.get(key).names.push(stop.ref);
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
       // rather than letting it claim position 0 and outrank real sequences.
-      e.fractions.push(n === 1 ? 0.5 : i / (n - 1));
+      e.fractions.push(walkScores[i]);
       if (stop.side) e.sides.push(stop.side);
       if (stop.wall) e.walls.push(stop.wall);
       // Score each end where it was actually met, so an aisle becomes a run
       // with two positions rather than one averaged midpoint.
-      if (stop.end) e.ends[stop.end].push(n === 1 ? 0.5 : i / (n - 1));
+      if (stop.end) e.ends[stop.end].push(walkScores[i]);
       if (walk.userId) e.users.add(walk.userId);
 
       // A lane (the cross-aisle, Walmart's Action Alley) is a CONNECTOR: it runs
@@ -255,21 +323,24 @@ function assembleLayout(walks) {
       // widest; nearEnd/farEnd are the two ends when a contributor said which
       // they were standing at. entryEnd is the end walks tend to reach first,
       // which is the end a route should send someone in by.
-      const nearAt = e.ends.near.length ? median(e.ends.near) : null;
-      const farAt = e.ends.far.length ? median(e.ends.far) : null;
+      const frontAt = e.ends.front.length ? median(e.ends.front) : null;
+      const backAt = e.ends.back.length ? median(e.ends.back) : null;
+      // The end walks tend to reach first. Unlike the end names themselves
+      // this IS walk-relative, and legitimately so: it describes how the
+      // shop is usually approached, which is what a route wants to know.
       let entryEnd = null;
-      if (nearAt !== null && farAt !== null) entryEnd = nearAt <= farAt ? 'near' : 'far';
-      else if (nearAt !== null) entryEnd = 'near';
-      else if (farAt !== null) entryEnd = 'far';
+      if (frontAt !== null && backAt !== null) entryEnd = frontAt <= backAt ? 'front' : 'back';
+      else if (frontAt !== null) entryEnd = 'front';
+      else if (backAt !== null) entryEnd = 'back';
       aisles.push({
         aisle_number: e.ref,
         ...common,
         spanFrom: Number(Math.min(...e.fractions).toFixed(2)),
         spanTo: Number(Math.max(...e.fractions).toFixed(2)),
-        nearEndAt: nearAt === null ? null : Number(nearAt.toFixed(2)),
-        farEndAt: farAt === null ? null : Number(farAt.toFixed(2)),
+        frontEndAt: frontAt === null ? null : Number(frontAt.toFixed(2)),
+        backEndAt: backAt === null ? null : Number(backAt.toFixed(2)),
         entryEnd,
-        endsSeen: e.ends.near.length + e.ends.far.length,
+        endsSeen: e.ends.front.length + e.ends.back.length,
       });
     } else if (e.kind === 'lane') {
       const between = majority(e.between);
@@ -324,7 +395,11 @@ function assembleLayout(walks) {
     wallsObserved: WALLS.filter((w) => byWall[w].length > 0),
     walkCount: list.length,
     contributorCount: contributors.size,
+    // How many walks could be tied to what was already known. A store where
+    // this stays 0 is being mapped by people whose walks never overlap, and
+    // its plan is a guess stitched from unrelated fragments.
+    anchoredWalks: list.filter((w) => w.anchoredOn > 0).length,
   };
 }
 
-module.exports = { assembleLayout, normalisePath, majority, nearestAisle, WALLS, KINDS, ENDS };
+module.exports = { assembleLayout, anchorWalk, normalisePath, majority, nearestAisle, WALLS, KINDS, ENDS };
