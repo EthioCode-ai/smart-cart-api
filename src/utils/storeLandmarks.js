@@ -14,8 +14,22 @@
 //
 // entrance_type values match what store_entrances already holds for Store 100:
 // main_entrance, customer_service, pharmacy, restrooms, cash_registers,
-// self_checkout, bakery_counter. New values extend that vocabulary; they are
-// not constrained in the database, so adding one here is enough.
+// self_checkout, bakery_counter.
+//
+// ADDING A TYPE HERE IS NOT ENOUGH.
+// store_entrances.entrance_type is CHECK-constrained. An earlier version of
+// this comment claimed it was not, and 16 of the types below were rejected on
+// insert - which, because POST /:storeId/path writes in one transaction, threw
+// away the contributor's entire walk. A new type must be added to
+// 2026_12_entrance_type_vocabulary.sql as well, and storeLandmarks.test.js
+// fails if the two ever drift apart.
+//
+// MORE THAN ONE DOOR
+// A Supercenter has two or three entrances - Grocery, Home/General
+// Merchandise and, seasonally, Garden - and which one a shopper walks in by
+// decides the whole route. Store 100 carries three undifferentiated
+// 'main_entrance' rows from three contributors precisely because there was
+// only ever one button to tap. Formats with more than one door name them.
 // ============================================================
 
 // Ordered roughly by how early a shopper meets them, so the buttons read in a
@@ -35,7 +49,9 @@ const GENERIC = [
 
 const PRESETS = {
   'walmart:supercenter': [
-    { type: 'main_entrance', label: 'Entrance' },
+    { type: 'grocery_entrance', label: 'Grocery Entrance' },
+    { type: 'general_merchandise_entrance', label: 'Home / GM Entrance' },
+    { type: 'garden_entrance', label: 'Garden Entrance' },
     { type: 'shopping_carts', label: 'Carts' },
     { type: 'customer_service', label: 'Customer Service' },
     { type: 'pharmacy', label: 'Pharmacy' },
@@ -68,7 +84,8 @@ const PRESETS = {
     { type: 'self_checkout', label: 'Self-Checkout' },
   ],
   'target:standard': [
-    { type: 'main_entrance', label: 'Entrance' },
+    { type: 'main_entrance', label: 'Main Entrance' },
+    { type: 'grocery_entrance', label: 'Grocery Entrance' },
     { type: 'shopping_carts', label: 'Carts' },
     { type: 'guest_services', label: 'Guest Services' },
     { type: 'pharmacy', label: 'Pharmacy' },
