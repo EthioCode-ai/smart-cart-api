@@ -7,6 +7,8 @@
 const express = require('express');
 const { query, transaction, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
+const { landmarksForFormat } = require('../utils/storeLandmarks');
+const { assembleLayout } = require('../utils/layoutAssembly');
 const {
   POINT_VALUES,
   awardPoints,
@@ -105,6 +107,151 @@ const matchDepartments = async (ocrText) => {
 // ═════════════════════════════════════════════════════════════
 //  STORE LAYOUT ENDPOINTS
 // ═════════════════════════════════════════════════════════════
+
+// ── GET /api/store-layouts/:storeId/landmarks ───────────────
+// The buttons a contributor taps. Offering the landmarks a store of this
+// FORMAT actually has is what makes contribution one tap instead of typing
+// "Customer Service" while standing in a shop - which is why the 9 Store 100
+// landmarks arrived with no position at all.
+router.get('/:storeId/landmarks', async (req, res) => {
+  try {
+    const store = await query(
+      'SELECT id, name, format_key FROM stores WHERE id = $1', [req.params.storeId],
+    );
+    if (store.rows.length === 0) return errorResponse(res, 404, 'Store not found');
+
+    const { landmarks, isPreset } = landmarksForFormat(store.rows[0].format_key);
+
+    // Mark the ones already recorded, so a contributor sees what is left to do
+    // rather than re-tapping what someone else already placed.
+    const known = await query(
+      `SELECT entrance_type, position_index, near_aisle, side, verified_count
+         FROM store_entrances WHERE store_id = $1`, [req.params.storeId],
+    );
+    const byType = new Map(known.rows.map((r) => [r.entrance_type, r]));
+
+    successResponse(res, {
+      store: { id: store.rows[0].id, name: store.rows[0].name, formatKey: store.rows[0].format_key },
+      // isPreset false means we had no list for this format and fell back to a
+      // generic one; the client should say so rather than imply authority.
+      isPreset,
+      landmarks: landmarks.map((l) => {
+        const r = byType.get(l.type);
+        return {
+          ...l,
+          recorded: !!r,
+          positionIndex: r?.position_index ?? null,
+          nearAisle: r?.near_aisle ?? null,
+          side: r?.side ?? null,
+          verifiedCount: r?.verified_count ?? 0,
+          // Recorded but unplaced is the state all 9 Store 100 landmarks are
+          // in: we know the store has one, not where it is.
+          needsPosition: !!r && r.position_index === null,
+        };
+      }),
+    });
+  } catch (error) {
+    console.error('Get landmarks error:', error);
+    errorResponse(res, 500, 'Failed to fetch landmarks');
+  }
+});
+
+// ── POST /api/store-layouts/:storeId/path ───────────────────
+// One walk: the stops a contributor passed, in order, one tap each.
+// Body: { path: [{ kind:'aisle'|'landmark', ref, side? }, ...] }
+router.post('/:storeId/path', async (req, res) => {
+  try {
+    const { storeId } = req.params;
+    const path = req.body?.path;
+    if (!Array.isArray(path) || path.length < 2) {
+      // A single stop carries no ordering, which is the whole point of a walk.
+      return errorResponse(res, 400, 'A path needs at least two stops');
+    }
+    if (path.length > 200) return errorResponse(res, 400, 'Path too long');
+
+    const store = await query('SELECT id FROM stores WHERE id = $1', [storeId]);
+    if (store.rows.length === 0) return errorResponse(res, 404, 'Store not found');
+
+    const result = await transaction(async (client) => {
+      await client.query(
+        `INSERT INTO layout_contributions (store_id, user_id, contribution_type, data, status)
+         VALUES ($1, $2, 'path', $3, 'approved')`,
+        [storeId, req.user.id, JSON.stringify({ path })],
+      );
+
+      // Re-assemble from every walk, not just this one: a layout is the
+      // consensus of contributors, and one late walk can correct an early one.
+      const walks = await client.query(
+        `SELECT user_id, data FROM layout_contributions
+          WHERE store_id = $1 AND contribution_type = 'path' AND status = 'approved'`,
+        [storeId],
+      );
+      const layout = assembleLayout(
+        walks.rows.map((r) => ({ path: r.data?.path, userId: r.user_id })),
+      );
+
+      // Aisles: position and side only. Never create an aisle from a walk -
+      // a mistyped tap would invent shelving that does not exist.
+      for (const a of layout.aisles) {
+        await client.query(
+          `UPDATE store_aisles SET position_index = $3, aisle_side = COALESCE($4, aisle_side), updated_at = now()
+            WHERE store_id = $1 AND aisle_number = $2`,
+          [storeId, a.aisle_number, a.position_index,
+           (a.side === 'left' || a.side === 'right') ? a.side : null],
+        );
+      }
+
+      // Landmarks: upsert, because a walk is often the first time we learn the
+      // store has one. verified_count rises with each walk that saw it.
+      for (const l of layout.landmarks) {
+        const existing = await client.query(
+          'SELECT id FROM store_entrances WHERE store_id = $1 AND entrance_type = $2 LIMIT 1',
+          [storeId, l.entrance_type],
+        );
+        if (existing.rows.length) {
+          await client.query(
+            `UPDATE store_entrances SET position_index = $2, near_aisle = $3, side = $4,
+                    verified_count = $5, updated_at = now() WHERE id = $1`,
+            [existing.rows[0].id, l.position_index, l.near_aisle, l.side, l.seenIn],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO store_entrances (store_id, entrance_type, position_description,
+               position_index, near_aisle, side, created_by, verified_count)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [storeId, l.entrance_type, l.entrance_type.replace(/_/g, ' '),
+             l.position_index, l.near_aisle, l.side, req.user.id, l.seenIn],
+          );
+        }
+      }
+
+      // The assembled plan, for the client to draw without re-deriving it.
+      await client.query(
+        `INSERT INTO store_layout (store_id, aisles, points_of_interest, updated_at)
+         VALUES ($1, $2, $3, now())
+         ON CONFLICT (store_id) DO UPDATE SET
+           aisles = EXCLUDED.aisles,
+           points_of_interest = EXCLUDED.points_of_interest,
+           updated_at = now()`,
+        [storeId, JSON.stringify(layout.aisles), JSON.stringify(layout.landmarks)],
+      );
+
+      return layout;
+    });
+
+    await updateStoreStats(storeId);
+    successResponse(res, {
+      accepted: true,
+      walkCount: result.walkCount,
+      contributorCount: result.contributorCount,
+      aislesPlaced: result.aisles.length,
+      landmarksPlaced: result.landmarks.length,
+    });
+  } catch (error) {
+    console.error('Submit path error:', error);
+    errorResponse(res, 500, 'Failed to record the walk');
+  }
+});
 
 // ── GET /api/store-layouts/:storeId ─────────────────────────
 // Get the complete layout for a store (aisles, departments, products)
