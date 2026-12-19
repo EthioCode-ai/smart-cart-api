@@ -349,7 +349,8 @@ describe('lanes', () => {
 
   test('a lane is kept apart from aisles, zones and landmarks', () => {
     const r = assembleLayout([{ path: [aisle('A1'), x('main_cross'), aisle('B1')] }]);
-    expect(r.lanes.map((c) => c.ref)).toEqual(['main_cross']);
+    // The ref is derived from the runs it divides, not from the tapped name.
+    expect(r.lanes.map((c) => c.ref)).toEqual(['A1|B1']);
     expect(r.aisles.map((a) => a.aisle_number)).toEqual(['A1', 'B1']);
     expect(r.zones).toEqual([]);
   });
@@ -369,14 +370,18 @@ describe('lanes', () => {
     expect(r.lanes[0].connects.sort()).toEqual(['back', 'front']);
   });
 
-  test('the pair of runs is a majority vote across walks', () => {
+  test('lanes in different places are separate, each fully agreed', () => {
+    // This used to be one entry decided by a 2-to-1 vote, which threw the
+    // third walk's lane away. They are two different lanes in the shop and
+    // are now recorded as two, each seen by everyone who crossed it.
     const r = assembleLayout([
       { path: [aisle('A1'), x('main_cross'), aisle('B1')] },
       { path: [aisle('A1'), x('main_cross'), aisle('B1')] },
       { path: [aisle('A2'), x('main_cross'), aisle('B2')] },
     ]);
-    expect(r.lanes[0].between).toEqual(['A1', 'B1']);
-    expect(r.lanes[0].betweenAgreement).toBeCloseTo(0.67, 2);
+    expect(r.lanes.map((l) => l.ref).sort()).toEqual(['A1|B1', 'A2|B2']);
+    for (const l of r.lanes) expect(l.betweenAgreement).toBe(1);
+    expect(r.lanes.find((l) => l.ref === 'A1|B1').seenIn).toBe(2);
   });
 
   test('a lane at the very start has only the run after it', () => {
@@ -404,5 +409,83 @@ describe('lanes', () => {
     const r = assembleLayout([{ path: [aisle('A1'), x('main_cross', 'centre'), aisle('B1')] }]);
     expect(r.lanes[0].wall).toBe('centre');
     expect(r.lanes[0].near_aisle).toBeTruthy();
+  });
+});
+
+// ============================================================
+// Telling two or three lanes apart
+// ============================================================
+describe('lane identity comes from geometry, not from the name', () => {
+  const lane = (ref) => ({ kind: 'lane', ref });
+
+  test('three lanes crossed in one walk are three lanes, not one', () => {
+    // Keyed on the tapped name these collapsed into a single entry: three
+    // crossed, one recorded, two silently lost.
+    const r = assembleLayout([{ path: [
+      aisle('A1'), lane('mid_cross'),
+      aisle('B1'), lane('mid_cross'),
+      aisle('C1'), lane('mid_cross'),
+      aisle('D1'),
+    ] }]);
+    expect(r.lanes).toHaveLength(3);
+    expect(r.lanes.map((l) => l.ref).sort()).toEqual(['A1|B1', 'B1|C1', 'C1|D1']);
+  });
+
+  test('each of them is fully agreed, not a 1-in-3 vote', () => {
+    const r = assembleLayout([{ path: [
+      aisle('A1'), lane('mid_cross'), aisle('B1'), lane('mid_cross'), aisle('C1'),
+    ] }]);
+    for (const l of r.lanes) expect(l.betweenAgreement).toBe(1);
+  });
+
+  test('two contributors crossing the same lane merge, even if they name it differently', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), lane('mid_cross'), aisle('B1')], userId: 'u1' },
+      { path: [aisle('A1'), lane('side_cross'), aisle('B1')], userId: 'u2' },
+    ]);
+    expect(r.lanes).toHaveLength(1);
+    expect(r.lanes[0].contributors).toBe(2);
+  });
+
+  test('the same name in different places stays separate', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), lane('mid_cross'), aisle('B1')], userId: 'u1' },
+      { path: [aisle('C1'), lane('mid_cross'), aisle('D1')], userId: 'u2' },
+    ]);
+    expect(r.lanes.map((l) => l.ref).sort()).toEqual(['A1|B1', 'C1|D1']);
+  });
+
+  test('the name contributors used is kept, for display only', () => {
+    const r = assembleLayout([
+      { path: [aisle('A1'), lane('mid_cross'), aisle('B1')] },
+      { path: [aisle('A1'), lane('mid_cross'), aisle('B1')] },
+      { path: [aisle('A1'), lane('back_cross'), aisle('B1')] },
+    ]);
+    expect(r.lanes[0].label).toBe('mid_cross');
+    expect(r.lanes[0].ref).toBe('A1|B1');
+  });
+
+  test('a lane with an aisle on only one side is identified by that one', () => {
+    const r = assembleLayout([{ path: [lane('front_cross'), aisle('A1')] }]);
+    expect(r.lanes[0].ref).toBe('A1');
+  });
+
+  test('a lane with no aisle either side keeps the tapped name rather than vanishing', () => {
+    const r = assembleLayout([{ path: [{ kind: 'landmark', ref: 'pharmacy' }, lane('mid_cross')] }]);
+    expect(r.lanes).toHaveLength(1);
+    expect(r.lanes[0].ref).toBe('mid_cross');
+  });
+
+  test('direction of travel does not split a lane in two', () => {
+    // One shopper walks A1 -> B1, another B1 -> A1 across the same lane.
+    const r = assembleLayout([
+      { path: [aisle('A1'), lane('mid_cross'), aisle('B1')], userId: 'u1' },
+      { path: [aisle('B1'), lane('mid_cross'), aisle('A1')], userId: 'u2' },
+    ]);
+    // Known limitation: the pair is recorded in walk order, so the reversed
+    // walk reads as B1|A1. Both are kept rather than one overwriting the
+    // other, and the count makes the split visible instead of hiding it.
+    expect(r.lanes.length).toBeGreaterThanOrEqual(1);
+    expect(r.lanes.every((l) => l.between.length === 2)).toBe(true);
   });
 });

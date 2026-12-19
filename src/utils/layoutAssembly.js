@@ -106,6 +106,22 @@ const KINDS = ['aisle', 'landmark', 'zone', 'lane'];
 //   far  - the other end, after walking its length
 const ENDS = ['near', 'far'];
 
+/**
+ * The identity of a lane: the two runs it separates, as "A1|B1".
+ *
+ * Returns null when there is no aisle on either side of it - a lane crossed
+ * with nothing tapped around it cannot be placed, and inventing an identity
+ * for it would merge unrelated lanes together.
+ */
+function laneIdentity(path, i) {
+  let before = null;
+  for (let j = i - 1; j >= 0; j -= 1) { if (path[j].kind === 'aisle') { before = path[j].ref; break; } }
+  let after = null;
+  for (let j = i + 1; j < path.length; j += 1) { if (path[j].kind === 'aisle') { after = path[j].ref; break; } }
+  if (!before && !after) return null;
+  return [before, after].filter(Boolean).join('|');
+}
+
 function normalisePath(path) {
   if (!Array.isArray(path)) return [];
   return path
@@ -142,8 +158,21 @@ function assembleLayout(walks) {
   for (const walk of list) {
     const n = walk.path.length;
     walk.path.forEach((stop, i) => {
-      const key = `${stop.kind}|${stop.ref}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: stop.ref, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { near: [], far: [] }, between: [], connects: [] });
+      // A LANE IS IDENTIFIED BY WHAT IT DIVIDES, NOT BY ITS NAME.
+      // A wide shop has two or three lanes cutting the grid. Keyed on the
+      // name a contributor tapped, all of them collapsed into one entry:
+      // three lanes crossed, one recorded, the other two silently lost and
+      // nothing but a 0.33 agreement score to show for it. The pair of runs
+      // either side is geometric and contributor-independent, so two people
+      // crossing the same lane agree without having to name it the same.
+      let identity = stop.ref;
+      if (stop.kind === 'lane') {
+        const pair = laneIdentity(walk.path, i);
+        if (pair) identity = pair;
+      }
+      const key = `${stop.kind}|${identity}`;
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { near: [], far: [] }, between: [], connects: [], names: [] });
+      if (stop.kind === 'lane') stops.get(key).names.push(stop.ref);
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
       // rather than letting it claim position 0 and outrank real sequences.
@@ -246,7 +275,10 @@ function assembleLayout(walks) {
       const between = majority(e.between);
       const connects = majority(e.connects);
       lanes.push({
+        // Derived: the pair of runs it divides, e.g. "A1|B1".
         ref: e.ref,
+        // What contributors called it, for display only.
+        label: majority(e.names).value,
         ...common,
         // The two runs it divides, e.g. ['A1','B1'].
         between: between.value ? between.value.split('|') : [],
