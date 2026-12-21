@@ -15,6 +15,7 @@ const {
 } = require('../utils/storeZones');
 const { routeOrder } = require('../utils/routeOrder');
 const { buildGraph, routeThrough, nodeId } = require('../utils/layoutGraph');
+const { sortAisles, groupIntoBays, interpolateBays, bayOf } = require('../utils/aisleBays');
 const {
   POINT_VALUES,
   awardPoints,
@@ -659,7 +660,35 @@ router.get('/:storeId', async (req, res) => {
       },
       layout: {
         entrances,
-        aisles: aisles.map((a) => ({ ...a, ...wallFor(a.aisleNumber) })),
+        // Sequential, the way a shopper reads them. The SQL ordered by
+        // position_index then by STRING, so the app was receiving
+        // A2, A3 ... A25, A1, A26 - neither sequential nor positional.
+        aisles: sortAisles(aisles.map((a) => a.aisleNumber))
+          .map((n) => aisles.find((a) => a.aisleNumber === n))
+          .filter(Boolean)
+          .map((a) => ({ ...a, ...wallFor(a.aisleNumber), bay: bayOf(a.aisleNumber) })),
+
+        // CORRIDORS, NOT FACES. A1 and A2 are two sides of one walkway, so
+        // 26 aisle numbers at Store 100 are about 16 places to walk. Items
+        // on both faces are one visit, not two.
+        //
+        // Bays nobody has pinned are placed between the ones somebody has -
+        // map A1|A2 and A5|A6 and the numbering already says where A3|A4 is -
+        // and are marked `inferred` rather than passed off as walked.
+        bays: (() => {
+          const all = groupIntoBays(aisles.map((a) => a.aisleNumber));
+          const pinned = all
+            .map((b) => {
+              const face = b.faces
+                .map((f) => aisles.find((a) => a.aisleNumber === f))
+                .find((a) => a && typeof a.positionIndex === 'number');
+              return face ? { bay: b.bay, position: face.positionIndex } : null;
+            })
+            .filter(Boolean);
+          const placed = interpolateBays(pinned, all.map((b) => b.bay));
+          const byBay = new Map(placed.map((x) => [x.bay, x]));
+          return all.map((b) => ({ ...b, ...(byBay.get(b.bay) || {}) }));
+        })(),
         // The store's outer edges, so the client can draw a perimeter loop
         // rather than one straight corridor. Aisles the evidence does not
         // place are simply absent rather than defaulted onto a wall.
