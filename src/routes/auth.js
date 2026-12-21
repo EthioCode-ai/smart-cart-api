@@ -7,6 +7,13 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { query, transaction, successResponse, errorResponse } = require('../models/db');
+
+// The stored row, not the JWT, is what the refresh endpoint checks:
+//   WHERE rt.token = $1 AND rt.expires_at > NOW()
+// so a 365-day JWT backed by a 7-day row still expired in 7 days. These two
+// must agree, and this is the one that decides.
+const REFRESH_TOKEN_MS = 365 * 24 * 60 * 60 * 1000;   // matches REFRESH_TOKEN_TTL
+
 const { 
   authenticate, 
   generateAccessToken, 
@@ -65,7 +72,7 @@ router.post('/register', async (req, res) => {
     const refreshToken = generateRefreshToken(user.id);
 
     // Store refresh token
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_MS);
     await query(
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.id, refreshToken, expiresAt]
@@ -120,7 +127,7 @@ router.post('/login', async (req, res) => {
     const refreshToken = generateRefreshToken(user.id);
 
     // Store refresh token
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_MS);
     await query(
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.id, refreshToken, expiresAt]
@@ -202,7 +209,7 @@ router.post('/google', async (req, res) => {
     const refreshToken = generateRefreshToken(user.id);
 
     // Store refresh token
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_MS);
     await query(
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.id, refreshToken, expiresAt]
@@ -289,7 +296,7 @@ router.post('/refresh', async (req, res) => {
     const newRefreshToken = generateRefreshToken(user.user_id);
 
     // Store new refresh token
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_MS);
     await query(
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.user_id, newRefreshToken, expiresAt]
