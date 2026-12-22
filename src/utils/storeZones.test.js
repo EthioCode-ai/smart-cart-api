@@ -25,12 +25,39 @@ describe('zonesForFormat', () => {
     expect(keys).toContain('apparel_baby');
   });
 
-  test('a Neighborhood Market is offered NO general merchandise', () => {
-    const r = zonesForFormat('walmart:neighborhood_market');
-    expect(r.isPreset).toBe(true);
-    expect(r.hasGeneralMerchandise).toBe(false);
-    expect(r.zones.every((z) => z.kind === 'perimeter_department')).toBe(true);
-    expect(r.zones.map((z) => z.key)).not.toContain('electronics');
+  test('a Neighborhood Market is offered its OWN departments, not a Supercenter\'s', () => {
+    // It is not grocery-and-nothing-else: a Neighborhood Market really does
+    // have a pharmacy, health and beauty, baby and pet sections, and a
+    // shopper should be able to pin them. What it does NOT have is the
+    // Supercenter's non-grocery half.
+    const keys = zonesForFormat('walmart:neighborhood_market').zones.map((z) => z.key);
+    expect(keys).toEqual(expect.arrayContaining(['pharmacy_counter', 'baby_care', 'pets']));
+    for (const absent of ['electronics', 'apparel_womens', 'auto_care', 'tires',
+      'garden_center', 'toys', 'home_furniture']) {
+      expect(keys).not.toContain(absent);
+    }
+  });
+
+  test('no department is filed under a word that means nothing', () => {
+    // "Other" was a drawer holding crafts, party, office and pets, and
+    // anything in it was effectively unmappable.
+    for (const f of ['walmart:supercenter', 'walmart:neighborhood_market', 'target:standard']) {
+      expect(zonesForFormat(f).groups).not.toContain('Other');
+    }
+  });
+
+  test('Auto is its own department on a Supercenter, not a footnote', () => {
+    const r = zonesForFormat('walmart:supercenter');
+    expect(r.groups).toContain('Auto');
+    const auto = r.zones.filter((z) => z.group === 'Auto').map((z) => z.key);
+    expect(auto).toEqual(expect.arrayContaining(['auto_care', 'auto_parts', 'tires']));
+  });
+
+  test('the dry grocery aisles are offered, not just the fresh perimeter', () => {
+    // Half the grocery department is in the centre aisles and there was
+    // nowhere to pin any of it.
+    const keys = zonesForFormat('walmart:supercenter').zones.map((z) => z.key);
+    expect(keys).toEqual(expect.arrayContaining(['pantry', 'beverages', 'snacks', 'frozen']));
   });
 
   test('Target carries apparel and home as well as grocery', () => {

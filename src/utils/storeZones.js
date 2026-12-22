@@ -64,6 +64,16 @@ const perimeter = (key, label, wall, departments) =>
 const gm = (key, label, wall, group) =>
   ({ key, label, kind: 'general_merchandise', wall, group, departments: [] });
 
+// EVERY DEPARTMENT, UNDER ITS OWN NAME.
+// The groups were Fresh / Apparel / Home / Electronics / Toys & Sports /
+// Seasonal & Outdoor / Other / Health & Beauty - and "Other" was a drawer
+// holding crafts, party, office and pets, while Auto Care was filed under
+// Seasonal. A shopper looking for the auto department could not find it, and
+// anything in the drawer was effectively unmappable.
+//
+// Groups are now the departments a shopper would actually name, and nothing
+// is filed under a word that means nothing.
+
 // The fresh perimeter every grocery format shares. Dairy last: it is the
 // deepest point of the loop, which is why milk is the longest walk in the shop.
 const FRESH_PERIMETER = [
@@ -74,8 +84,18 @@ const FRESH_PERIMETER = [
   perimeter('dairy', 'Dairy, Milk & Eggs', 'back', ['Dairy']),
 ];
 
-// A Supercenter's non-grocery half. Grouped so the contribution screen can
-// show "Apparel" as one button that opens five, rather than 30 flat buttons.
+// The dry grocery a shopper walks the centre aisles for. These were missing
+// entirely: only the fresh perimeter was offered, so there was nowhere to pin
+// the half of the grocery department that sits in the middle of the shop.
+const GROCERY_CENTRE = [
+  { key: 'pantry', label: 'Pantry & Canned', kind: 'perimeter_department', wall: 'centre', group: 'Grocery', departments: ['Pantry'] },
+  { key: 'beverages', label: 'Beverages', kind: 'perimeter_department', wall: 'centre', group: 'Grocery', departments: ['Beverages'] },
+  { key: 'snacks', label: 'Snacks', kind: 'perimeter_department', wall: 'centre', group: 'Grocery', departments: ['Snacks'] },
+  { key: 'breakfast', label: 'Breakfast & Cereal', kind: 'perimeter_department', wall: 'centre', group: 'Grocery', departments: [] },
+  { key: 'frozen', label: 'Frozen', kind: 'perimeter_department', wall: 'centre', group: 'Grocery', departments: ['Frozen'] },
+];
+
+// A Supercenter's non-grocery half, by department rather than by drawer.
 const SUPERCENTER_GM = [
   gm('apparel_womens', "Women's Clothing", 'left', 'Apparel'),
   gm('apparel_mens', "Men's Clothing", 'left', 'Apparel'),
@@ -84,35 +104,50 @@ const SUPERCENTER_GM = [
   gm('apparel_baby', 'Baby Clothing', 'left', 'Apparel'),
   gm('shoes', 'Shoes', 'left', 'Apparel'),
   gm('jewelry_accessories', 'Jewelry & Accessories', 'front', 'Apparel'),
+
   gm('home_bedding', 'Bedding', 'centre', 'Home'),
   gm('home_bath', 'Bath', 'centre', 'Home'),
   gm('home_kitchen', 'Kitchen & Dining', 'centre', 'Home'),
   gm('home_furniture', 'Furniture', 'centre', 'Home'),
   gm('home_decor', 'Home Decor', 'centre', 'Home'),
   gm('home_storage', 'Storage & Organization', 'centre', 'Home'),
+  gm('home_appliances', 'Appliances', 'centre', 'Home'),
+
   gm('electronics', 'Electronics', 'centre', 'Electronics'),
   gm('video_games', 'Video Games', 'centre', 'Electronics'),
   gm('cell_phones', 'Cell Phones', 'centre', 'Electronics'),
   gm('movies_music', 'Movies & Music', 'centre', 'Electronics'),
-  gm('toys', 'Toys', 'centre', 'Toys & Sports'),
-  gm('sporting_goods', 'Sporting Goods', 'back', 'Toys & Sports'),
-  gm('outdoor_patio', 'Outdoor & Patio', 'back', 'Seasonal & Outdoor'),
-  gm('garden_center', 'Garden Center', 'back', 'Seasonal & Outdoor'),
-  gm('seasonal', 'Seasonal', 'centre', 'Seasonal & Outdoor'),
-  gm('auto_care', 'Auto Care', 'back', 'Seasonal & Outdoor'),
-  gm('hardware_paint', 'Hardware & Paint', 'back', 'Seasonal & Outdoor'),
-  gm('crafts_sewing', 'Crafts & Sewing', 'centre', 'Other'),
-  gm('party_occasions', 'Party & Occasions', 'centre', 'Other'),
-  gm('office_school', 'Office & School Supplies', 'centre', 'Other'),
-  gm('pets', 'Pet Supplies', 'centre', 'Other'),
+
+  gm('toys', 'Toys', 'centre', 'Toys'),
+  gm('sporting_goods', 'Sporting Goods', 'back', 'Sporting Goods'),
+  gm('outdoor_rec', 'Outdoor Recreation', 'back', 'Sporting Goods'),
+
+  // Its own department, not a footnote to Seasonal.
+  gm('auto_care', 'Auto Care Center', 'back', 'Auto'),
+  gm('auto_parts', 'Auto Parts & Accessories', 'back', 'Auto'),
+  gm('tires', 'Tires & Batteries', 'back', 'Auto'),
+
+  gm('garden_center', 'Garden Center', 'back', 'Garden & Outdoor'),
+  gm('outdoor_patio', 'Patio & Grills', 'back', 'Garden & Outdoor'),
+  gm('hardware', 'Hardware', 'back', 'Hardware & Paint'),
+  gm('paint', 'Paint', 'back', 'Hardware & Paint'),
+
+  gm('pharmacy_counter', 'Pharmacy', 'front', 'Pharmacy'),
+  gm('vision_center', 'Vision Center', 'front', 'Pharmacy'),
   gm('health_wellness', 'Health & Wellness', 'centre', 'Health & Beauty'),
   gm('beauty', 'Beauty', 'centre', 'Health & Beauty'),
   gm('personal_care', 'Personal Care', 'centre', 'Health & Beauty'),
-  gm('baby_care', 'Baby Care', 'centre', 'Health & Beauty'),
+
+  gm('baby_care', 'Baby Care', 'centre', 'Baby'),
+  gm('pets', 'Pet Supplies', 'centre', 'Pets'),
+  gm('crafts_sewing', 'Crafts & Sewing', 'centre', 'Crafts'),
+  gm('party_occasions', 'Party & Occasions', 'centre', 'Party'),
+  gm('office_school', 'Office & School Supplies', 'centre', 'Office & School'),
+  gm('seasonal', 'Seasonal', 'centre', 'Seasonal'),
 ];
 
-// Target runs a smaller grocery perimeter and a larger apparel/home floor, and
-// puts apparel at the front where Walmart puts registers.
+// Target runs a smaller grocery and a larger apparel/home floor, and puts
+// apparel at the front where Walmart puts registers.
 const TARGET_GM = [
   gm('apparel_womens', "Women's Clothing", 'front', 'Apparel'),
   gm('apparel_mens', "Men's Clothing", 'front', 'Apparel'),
@@ -122,7 +157,8 @@ const TARGET_GM = [
   gm('accessories', 'Accessories', 'front', 'Apparel'),
   gm('beauty', 'Beauty', 'centre', 'Health & Beauty'),
   gm('health_wellness', 'Health & Wellness', 'centre', 'Health & Beauty'),
-  gm('baby_care', 'Baby Care', 'centre', 'Health & Beauty'),
+  gm('pharmacy_counter', 'Pharmacy', 'front', 'Pharmacy'),
+  gm('baby_care', 'Baby Care', 'centre', 'Baby'),
   gm('home_decor', 'Home Decor', 'centre', 'Home'),
   gm('home_kitchen', 'Kitchen & Dining', 'centre', 'Home'),
   gm('home_bedding', 'Bedding & Bath', 'centre', 'Home'),
@@ -130,32 +166,46 @@ const TARGET_GM = [
   gm('home_storage', 'Storage & Organization', 'centre', 'Home'),
   gm('electronics', 'Electronics', 'centre', 'Electronics'),
   gm('video_games', 'Video Games', 'centre', 'Electronics'),
-  gm('toys', 'Toys', 'centre', 'Toys & Sports'),
-  gm('sporting_goods', 'Sporting Goods', 'centre', 'Toys & Sports'),
-  gm('luggage', 'Luggage', 'centre', 'Other'),
-  gm('stationery_office', 'Stationery & Office', 'centre', 'Other'),
-  gm('party_occasions', 'Party & Occasions', 'centre', 'Other'),
-  gm('pets', 'Pet Supplies', 'centre', 'Other'),
-  gm('seasonal', 'Seasonal', 'centre', 'Seasonal & Outdoor'),
+  gm('toys', 'Toys', 'centre', 'Toys'),
+  gm('sporting_goods', 'Sporting Goods', 'centre', 'Sporting Goods'),
+  gm('stationery_office', 'Stationery & Office', 'centre', 'Office & School'),
+  gm('party_occasions', 'Party & Occasions', 'centre', 'Party'),
+  gm('pets', 'Pet Supplies', 'centre', 'Pets'),
+  gm('luggage', 'Luggage', 'centre', 'Seasonal'),
+  gm('seasonal', 'Seasonal', 'centre', 'Seasonal'),
+];
+
+// A Neighborhood Market is grocery plus the few small non-grocery sections it
+// genuinely has. Listing them is the point: a shopper should see its real
+// departments, not a Supercenter's list with most of it missing.
+const NEIGHBORHOOD_EXTRAS = [
+  gm('pharmacy_counter', 'Pharmacy', 'front', 'Pharmacy'),
+  gm('health_wellness', 'Health & Wellness', 'centre', 'Health & Beauty'),
+  gm('beauty', 'Beauty & Personal Care', 'centre', 'Health & Beauty'),
+  gm('baby_care', 'Baby Care', 'centre', 'Baby'),
+  gm('pets', 'Pet Supplies', 'centre', 'Pets'),
+  gm('household', 'Household & Cleaning', 'centre', 'Household'),
 ];
 
 const ZONE_PRESETS = {
   // Grocery perimeter plus the full General Merchandise half.
   'walmart:supercenter': [
     ...FRESH_PERIMETER,
-    perimeter('frozen', 'Frozen', 'centre', ['Frozen']),
+    ...GROCERY_CENTRE,
     ...SUPERCENTER_GM,
   ],
   // Grocery only. A Neighborhood Market has NO general merchandise, so it gets
   // no GM zones - offering Clothing here would invite wrong contributions.
   'walmart:neighborhood_market': [
     ...FRESH_PERIMETER,
-    perimeter('frozen', 'Frozen', 'centre', ['Frozen']),
+    ...GROCERY_CENTRE,
+    ...NEIGHBORHOOD_EXTRAS,
   ],
   'target:standard': [
     perimeter('produce', 'Produce', 'back', ['Fresh Produce']),
     perimeter('bakery', 'Bakery & Bread', 'back', ['Bakery & Bread']),
     perimeter('dairy', 'Dairy, Milk & Eggs', 'back', ['Dairy']),
+    ...GROCERY_CENTRE.filter((z) => z.key !== 'frozen'),
     perimeter('frozen', 'Frozen', 'back', ['Frozen']),
     ...TARGET_GM,
   ],
