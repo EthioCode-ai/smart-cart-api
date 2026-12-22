@@ -56,6 +56,8 @@ const PRESETS = {
     { type: 'customer_service', label: 'Customer Service' },
     { type: 'pharmacy', label: 'Pharmacy' },
     { type: 'vision_center', label: 'Vision Center' },
+    { type: 'food_court', label: 'Food Court / Pizza' },
+    { type: 'bank', label: 'Bank' },
     { type: 'restrooms', label: 'Restrooms' },
     { type: 'bakery_counter', label: 'Bakery' },
     { type: 'deli_counter', label: 'Deli' },

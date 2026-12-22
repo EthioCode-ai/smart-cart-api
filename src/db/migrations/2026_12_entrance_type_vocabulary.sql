@@ -27,6 +27,7 @@ ALTER TABLE store_entrances
     'auto_care',
     'back',
     'bakery_counter',
+    'bank',
     'butcher_counter',
     'cafe',
     'cash_registers',
@@ -35,6 +36,7 @@ ALTER TABLE store_entrances
     'deli_counter',
     'fitting_rooms',
     'floral',
+    'food_court',
     'garden',
     'garden_center',
     'garden_entrance',
@@ -71,6 +73,7 @@ BEGIN
     FROM unnest(ARRAY[
     'auto_care',
     'bakery_counter',
+    'bank',
     'butcher_counter',
     'cafe',
     'cash_registers',
@@ -78,7 +81,11 @@ BEGIN
     'customer_service',
     'deli_counter',
     'fitting_rooms',
+    'food_court',
     'garden_center',
+    'garden_entrance',
+    'general_merchandise_entrance',
+    'grocery_entrance',
     'grocery_pickup',
     'grocery_section',
     'guest_services',
@@ -101,6 +108,7 @@ BEGIN
     'auto_care',
     'back',
     'bakery_counter',
+    'bank',
     'butcher_counter',
     'cafe',
     'cash_registers',
@@ -109,6 +117,7 @@ BEGIN
     'deli_counter',
     'fitting_rooms',
     'floral',
+    'food_court',
     'garden',
     'garden_center',
     'garden_entrance',
@@ -138,5 +147,5 @@ BEGIN
   IF missing IS NOT NULL THEN
     RAISE EXCEPTION 'landmark types not permitted by the constraint: %', missing;
   END IF;
-  RAISE NOTICE 'entrance_type vocabulary now has 37 values; every preset is insertable';
+  RAISE NOTICE 'entrance_type vocabulary now has 39 values; every preset is insertable';
 END $$;
