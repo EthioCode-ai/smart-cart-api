@@ -145,10 +145,9 @@ describe('interpolateBays', () => {
 describe('ladderBays', () => {
   test('fills the gap the catalogue left, so A13|A14 can be tapped', () => {
     // A14 and A16 are simply absent - nothing has been priced in them.
-    const r = ladderBays(['A1', 'A2', 'A13', 'A15', 'A17']);
+    const r = ladderBays(['A1', 'A2', 'A3', 'A5', 'A7', 'A9', 'A11', 'A13', 'A15', 'A17']);
     const bays = r.map((b) => b.bay);
     expect(bays).toContain('A13|A14');
-    expect(bays).toContain('A3|A4');          // a whole corridor nobody priced
     expect(bays).toEqual([
       'A1|A2', 'A3|A4', 'A5|A6', 'A7|A8', 'A9|A10',
       'A11|A12', 'A13|A14', 'A15|A16', 'A17|A18',
@@ -156,14 +155,39 @@ describe('ladderBays', () => {
   });
 
   test('cannot invent shelving past the store\u2019s own highest number', () => {
-    const r = ladderBays(['A1', 'A31']);
+    const r = ladderBays(['A1', 'A3', 'A5', 'A7', 'A9', 'A11', 'A29', 'A31']);
     const bays = r.map((b) => b.bay);
     expect(bays[bays.length - 1]).toBe('A31|A32');
     expect(bays).not.toContain('A33|A34');
   });
 
+  // ── The guard that matters most ───────────────────────────
+  // Store 100 holds 6 F-bays reaching F34 and 4 H-bays reaching H31. Filling
+  // those runs produced 23 corridors with no evidence behind them - section
+  // or shelf-tag codes read as a numbered run. A sparse prefix lists only
+  // what we hold.
+  test('a sparse prefix is left alone rather than filled in', () => {
+    const r = ladderBays(['F17', 'F20', 'F21', 'F25', 'F34']);
+    expect(r.map((b) => b.bay)).toEqual(['F17|F18', 'F19|F20', 'F21|F22', 'F25|F26', 'F33|F34']);
+    expect(r.some((b) => b.source === 'gap')).toBe(false);
+  });
+
+  test('two numbers miles apart do not become a run of corridors', () => {
+    expect(ladderBays(['H19', 'H31']).map((b) => b.bay)).toEqual(['H19|H20', 'H31|H32']);
+  });
+
+  test('a dense run still gets its holes filled', () => {
+    // 15 of 16 A-bays, the real Store 100 grocery grid: A23|A24 is plainly a
+    // corridor we have not priced, not a guess.
+    const faces = [];
+    for (let n = 1; n <= 31; n += 2) if (n !== 23) faces.push(`A${n}`);
+    const r = ladderBays(faces);
+    const gap = r.filter((b) => b.source === 'gap').map((b) => b.bay);
+    expect(gap).toEqual(['A23|A24']);
+  });
+
   test('says which corridors we hold stock for and which we do not', () => {
-    const r = ladderBays(['A1', 'A2', 'A5']);
+    const r = ladderBays(['A1', 'A2', 'A5', 'A7', 'A9']);
     const byBay = Object.fromEntries(r.map((b) => [b.bay, b]));
     expect(byBay['A1|A2'].source).toBe('catalogue');
     expect(byBay['A1|A2'].facesSeen).toBe(2);
@@ -175,12 +199,14 @@ describe('ladderBays', () => {
 
   test('every bay names the two faces a contributor would pin', () => {
     const r = ladderBays(['A3']);
-    expect(r.map((b) => b.impliedFaces)).toEqual([['A1', 'A2'], ['A3', 'A4']]);
+    expect(r.map((b) => b.impliedFaces)).toEqual([['A3', 'A4']]);
   });
 
   test('each run prefix gets its own ladder', () => {
-    const r = ladderBays(['A1', 'AP3', 'J1']);
-    expect(r.map((b) => b.bay)).toEqual(['A1|A2', 'AP1|AP2', 'AP3|AP4', 'J1|J2']);
+    const r = ladderBays(['A1', 'A3', 'A5', 'AP1', 'AP3', 'AP5', 'J1']);
+    expect(r.map((b) => b.bay)).toEqual([
+      'A1|A2', 'A3|A4', 'A5|A6', 'AP1|AP2', 'AP3|AP4', 'AP5|AP6', 'J1|J2',
+    ]);
   });
 
   test('unnumbered labels and rubbish do not throw', () => {

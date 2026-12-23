@@ -181,16 +181,30 @@ function ladderBays(labels) {
   const prefixes = [...byPrefix.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const prefix of prefixes) {
     const g = byPrefix.get(prefix);
+    const span = Math.ceil(g.max / 2);
+
+    // DENSITY, OR THE LADDER INVENTS A WHOLE RUN.
+    // Filling 1..max is only safe where the catalogue already covers most of
+    // the run, which is the case for the grocery grid: Store 100 holds 15 of
+    // the 16 A-bays, so the one hole is plainly a corridor we have not priced.
+    // It is NOT the case for its sparse prefixes - 6 F-bays reaching F34, 4
+    // H-bays reaching H31 - where those numbers are far more likely to be
+    // section or shelf-tag codes than a numbered run starting at 1. Filling
+    // those produced 23 corridors nobody has any evidence for, which is the
+    // invented-layout failure this whole model exists to avoid.
+    //
+    // So a sparse prefix lists only what we hold, and a shopper who finds a
+    // real corridor there reaches it through the catalogue, not a guess.
+    const dense = g.bays.size >= 3 && g.bays.size / span >= 0.6;
+
     for (let low = 1; low <= g.max; low += 2) {
       const known = g.bays.get(low);
+      const impliedFaces = [`${prefix}${low}`, `${prefix}${low + 1}`];
       if (known) {
-        out.push({
-          ...known,
-          source: 'catalogue',
-          impliedFaces: [`${prefix}${low}`, `${prefix}${low + 1}`],
-        });
+        out.push({ ...known, source: 'catalogue', impliedFaces });
         continue;
       }
+      if (!dense) continue;
       out.push({
         bay: `${prefix}${low}|${prefix}${low + 1}`,
         prefix,
@@ -199,7 +213,7 @@ function ladderBays(labels) {
         facesSeen: 0,
         pairing: 'convention',
         source: 'gap',
-        impliedFaces: [`${prefix}${low}`, `${prefix}${low + 1}`],
+        impliedFaces,
       });
     }
   }
