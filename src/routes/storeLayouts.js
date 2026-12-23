@@ -15,7 +15,7 @@ const {
 } = require('../utils/storeZones');
 const { routeOrder } = require('../utils/routeOrder');
 const { buildGraph, routeThrough, nodeId } = require('../utils/layoutGraph');
-const { sortAisles, groupIntoBays, interpolateBays, bayOf } = require('../utils/aisleBays');
+const { sortAisles, groupIntoBays, interpolateBays, bayOf, ladderBays } = require('../utils/aisleBays');
 const {
   POINT_VALUES,
   awardPoints,
@@ -621,13 +621,48 @@ router.get('/:storeId', async (req, res) => {
     const placementByAisle = new Map(
       (assembled.rows[0]?.aisles || [])
         .filter((a) => typeof a.x === 'number' && typeof a.y === 'number')
-        .map((a) => [a.aisle_number, { x: a.x, y: a.y, orientation: a.orientation, placedBy: a.placedBy || 0 }]),
+        .map((a) => [a.aisle_number, {
+          x: a.x, y: a.y, orientation: a.orientation, size: a.size ?? null, placedBy: a.placedBy || 0,
+        }]),
     );
     const placementByLandmark = new Map(
       (assembled.rows[0]?.points_of_interest || [])
         .filter((l) => typeof l.x === 'number' && typeof l.y === 'number')
-        .map((l) => [l.entrance_type, { x: l.x, y: l.y, placedBy: l.placedBy || 0 }]),
+        .map((l) => [l.entrance_type, {
+          x: l.x, y: l.y, size: l.size ?? null, placedBy: l.placedBy || 0,
+        }]),
     );
+
+    // AISLES THE CATALOGUE DOES NOT HOLD, BUT A SHOPPER STOOD IN.
+    // The list above comes from store_aisles, and a row only lands there once
+    // something has been PRICED in that aisle - Store 100 reaches A31 while
+    // holding 26 A-numbers, so A14 and A24 have no row at all. A walk is
+    // deliberately forbidden from creating one ("never create an aisle from a
+    // walk": a mistyped tap must not invent shelving), which left a hole: a
+    // contributor could pin A14, the assembly would keep it in
+    // store_layout.aisles, and this endpoint would never mention it again.
+    // The pin was accepted and then invisible.
+    //
+    // So placements are surfaced from the assembled jsonb even with no
+    // catalogue row, flagged `shopper` and carrying no departments or
+    // products - because we genuinely hold none for them. The catalogue stays
+    // the record of what we have priced; this is the record of where people
+    // say things are, and they are not the same claim.
+    const catalogued = new Set(aisles.map((a) => a.aisleNumber));
+    for (const [aisleNumber, placement] of placementByAisle) {
+      if (catalogued.has(aisleNumber)) continue;
+      aisles.push({
+        id: null,
+        aisleNumber,
+        aisleLabel: null,
+        positionIndex: (assembled.rows[0]?.aisles || [])
+          .find((a) => a.aisle_number === aisleNumber)?.position_index ?? null,
+        confidence: 0,
+        verifiedCount: placement.placedBy,
+        departments: [],
+        source: 'shopper',
+      });
+    }
 
     const wallFor = (aisleNumber) => {
       const key = String(aisleNumber || '').trim().toUpperCase();
@@ -666,7 +701,7 @@ router.get('/:storeId', async (req, res) => {
       positionIndex: e.position_index ?? null,
       nearAisle: e.near_aisle ?? null,
       side: e.side ?? null,
-      ...(placementByLandmark.get(e.entrance_type) || { x: null, y: null, placedBy: 0 }),
+      ...(placementByLandmark.get(e.entrance_type) || { x: null, y: null, size: null, placedBy: 0 }),
       verifiedCount: e.verified_count,
     }));
 
@@ -690,7 +725,7 @@ router.get('/:storeId', async (req, res) => {
             bay: bayOf(a.aisleNumber),
             // null when nobody has placed it, never a position worked out
             // from the order taps arrived in.
-            ...(placementByAisle.get(a.aisleNumber) || { x: null, y: null, orientation: null, placedBy: 0 }),
+            ...(placementByAisle.get(a.aisleNumber) || { x: null, y: null, orientation: null, size: null, placedBy: 0 }),
           })),
 
         // CORRIDORS, NOT FACES. A1 and A2 are two sides of one walkway, so
@@ -714,6 +749,14 @@ router.get('/:storeId', async (req, res) => {
           const byBay = new Map(placed.map((x) => [x.bay, x]));
           return all.map((b) => ({ ...b, ...(byBay.get(b.bay) || {}) }));
         })(),
+
+        // EVERY CORRIDOR THE NUMBERING IMPLIES, for the contributor's button
+        // list. `bays` above is what we hold stock for; this is what the shop
+        // actually has. A shopper in front of A14 needs a button whether or
+        // not we have priced anything in it, and the ladder stops at the
+        // store's own highest number so it cannot offer a run that is not
+        // there. Gap bays carry facesSeen 0 and source 'gap'.
+        bayLadder: ladderBays(aisles.map((a) => a.aisleNumber)),
         // The store's outer edges, so the client can draw a perimeter loop
         // rather than one straight corridor. Aisles the evidence does not
         // place are simply absent rather than defaulted onto a wall.

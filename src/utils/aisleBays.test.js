@@ -1,4 +1,6 @@
-const { parseAisle, sortAisles, bayOf, groupIntoBays, interpolateBays } = require('./aisleBays');
+const {
+  parseAisle, sortAisles, bayOf, groupIntoBays, interpolateBays, ladderBays,
+} = require('./aisleBays');
 
 describe('sortAisles', () => {
   test('reads the way a shopper does: A1, A2 ... A9, A10', () => {
@@ -130,5 +132,60 @@ describe('interpolateBays', () => {
   test('rubbish input does not throw', () => {
     expect(interpolateBays(null, ALL)).toHaveLength(ALL.length);
     expect(interpolateBays([{ bay: 'A1|A2', position: 1 }], [])).toEqual([]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// THE LADDER: corridors the numbering implies but the catalogue misses.
+//
+// This exists because a contributor standing in front of A14 had no button
+// to tap: A14 holds no priced product, so it has no store_aisles row, so it
+// never reached the app. The corridor is real; our price data is the gap.
+// ─────────────────────────────────────────────────────────────
+describe('ladderBays', () => {
+  test('fills the gap the catalogue left, so A13|A14 can be tapped', () => {
+    // A14 and A16 are simply absent - nothing has been priced in them.
+    const r = ladderBays(['A1', 'A2', 'A13', 'A15', 'A17']);
+    const bays = r.map((b) => b.bay);
+    expect(bays).toContain('A13|A14');
+    expect(bays).toContain('A3|A4');          // a whole corridor nobody priced
+    expect(bays).toEqual([
+      'A1|A2', 'A3|A4', 'A5|A6', 'A7|A8', 'A9|A10',
+      'A11|A12', 'A13|A14', 'A15|A16', 'A17|A18',
+    ]);
+  });
+
+  test('cannot invent shelving past the store\u2019s own highest number', () => {
+    const r = ladderBays(['A1', 'A31']);
+    const bays = r.map((b) => b.bay);
+    expect(bays[bays.length - 1]).toBe('A31|A32');
+    expect(bays).not.toContain('A33|A34');
+  });
+
+  test('says which corridors we hold stock for and which we do not', () => {
+    const r = ladderBays(['A1', 'A2', 'A5']);
+    const byBay = Object.fromEntries(r.map((b) => [b.bay, b]));
+    expect(byBay['A1|A2'].source).toBe('catalogue');
+    expect(byBay['A1|A2'].facesSeen).toBe(2);
+    expect(byBay['A3|A4'].source).toBe('gap');
+    expect(byBay['A3|A4'].facesSeen).toBe(0);
+    expect(byBay['A5|A6'].source).toBe('catalogue');
+    expect(byBay['A5|A6'].facesSeen).toBe(1);   // only one face priced
+  });
+
+  test('every bay names the two faces a contributor would pin', () => {
+    const r = ladderBays(['A3']);
+    expect(r.map((b) => b.impliedFaces)).toEqual([['A1', 'A2'], ['A3', 'A4']]);
+  });
+
+  test('each run prefix gets its own ladder', () => {
+    const r = ladderBays(['A1', 'AP3', 'J1']);
+    expect(r.map((b) => b.bay)).toEqual(['A1|A2', 'AP1|AP2', 'AP3|AP4', 'J1|J2']);
+  });
+
+  test('unnumbered labels and rubbish do not throw', () => {
+    expect(ladderBays(['Specialty Cheese', null, undefined, ''])).toEqual([]);
+    expect(ladderBays([])).toEqual([]);
+    expect(ladderBays(null)).toEqual([]);
   });
 });

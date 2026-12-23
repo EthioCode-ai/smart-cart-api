@@ -684,6 +684,36 @@ describe('dragged placements', () => {
     expect(r.aisles[0].orientation).toBe('horizontal');
   });
 
+  // ── Size ──────────────────────────────────────────────────
+  // A Meat & Seafood counter running the length of the back wall and a Bank
+  // the size of a kiosk are both "departments". One default box cannot be
+  // right for both, so a contributor can resize - and the size travels with
+  // the placement rather than being guessed at draw time.
+  test('a size a contributor set survives the trip', () => {
+    const p = normalisePath([{ kind: 'zone', ref: 'dairy', x: 0.5, y: 0.1, size: 1.75 }])[0];
+    expect(p.size).toBe(1.75);
+  });
+
+  test('a size outside the drawable range is refused, not clamped', () => {
+    expect(normalisePath([{ kind: 'zone', ref: 'dairy', size: 12 }])[0].size).toBeNull();
+    expect(normalisePath([{ kind: 'zone', ref: 'dairy', size: 0 }])[0].size).toBeNull();
+    expect(normalisePath([{ kind: 'zone', ref: 'dairy', size: 'big' }])[0].size).toBeNull();
+  });
+
+  test('nobody resized it means the client draws its default, not a made-up number', () => {
+    const r = assembleLayout([{ path: [at('A1', 0.2, 0.8)] }]);
+    expect(r.aisles[0].size).toBeNull();
+  });
+
+  test('one contributor who stretched it cannot drag the agreed size', () => {
+    const r = assembleLayout([
+      { path: [{ kind: 'aisle', ref: 'A1', x: 0.2, y: 0.8, size: 1 }], userId: 'u1' },
+      { path: [{ kind: 'aisle', ref: 'A1', x: 0.2, y: 0.8, size: 1 }], userId: 'u2' },
+      { path: [{ kind: 'aisle', ref: 'A1', x: 0.2, y: 0.8, size: 3 }], userId: 'u3' },
+    ]);
+    expect(r.aisles[0].size).toBe(1);
+  });
+
   test('placedCount says how much of the plan a person actually put somewhere', () => {
     const r = assembleLayout([{ path: [at('A1', 0.2, 0.8), aisle('A3'), aisle('A5')] }]);
     expect(r.placedCount).toBe(1);

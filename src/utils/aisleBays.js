@@ -146,4 +146,66 @@ function interpolateBays(pinned, allBays) {
   return out;
 }
 
-module.exports = { parseAisle, sortAisles, bayOf, groupIntoBays, interpolateBays };
+/**
+ * Every bay a store's numbering IMPLIES, not only the ones we hold stock for.
+ *
+ * WHY THIS EXISTS
+ * groupIntoBays only knows the aisle faces that appear in the catalogue, and
+ * the catalogue only holds a face once something has been priced in it. Store
+ * 100 reaches A31 but holds 26 A-numbers, so A14 and A24 are simply absent -
+ * and a contributor standing in front of A14 had no button to tap. The
+ * corridor is there; our price data is what is missing.
+ *
+ * WHY IT CANNOT INVENT SHELVING
+ * The ladder stops at the HIGHEST number the catalogue already knows for each
+ * prefix. If a store reaches A31 then A33 is never offered, so a mistyped tap
+ * cannot conjure a run that does not exist - the bound is the store's own
+ * data, not the contributor's typing. A gap bay is marked `gap` and carries
+ * facesSeen 0, so nothing downstream can mistake it for a priced aisle.
+ *
+ * @returns the same shape as groupIntoBays, plus:
+ *   source        'catalogue' (we hold stock on at least one face) | 'gap'
+ *   impliedFaces  the aisle numbers this bay covers, catalogued or not
+ */
+function ladderBays(labels) {
+  const have = groupIntoBays(labels);
+  const byPrefix = new Map();
+  for (const b of have) {
+    if (!byPrefix.has(b.prefix)) byPrefix.set(b.prefix, { max: 0, bays: new Map() });
+    const g = byPrefix.get(b.prefix);
+    g.bays.set(b.low, b);
+    if (b.low + 1 > g.max) g.max = b.low + 1;
+  }
+
+  const out = [];
+  const prefixes = [...byPrefix.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const prefix of prefixes) {
+    const g = byPrefix.get(prefix);
+    for (let low = 1; low <= g.max; low += 2) {
+      const known = g.bays.get(low);
+      if (known) {
+        out.push({
+          ...known,
+          source: 'catalogue',
+          impliedFaces: [`${prefix}${low}`, `${prefix}${low + 1}`],
+        });
+        continue;
+      }
+      out.push({
+        bay: `${prefix}${low}|${prefix}${low + 1}`,
+        prefix,
+        low,
+        faces: [],
+        facesSeen: 0,
+        pairing: 'convention',
+        source: 'gap',
+        impliedFaces: [`${prefix}${low}`, `${prefix}${low + 1}`],
+      });
+    }
+  }
+  return out;
+}
+
+module.exports = {
+  parseAisle, sortAisles, bayOf, groupIntoBays, interpolateBays, ladderBays,
+};
