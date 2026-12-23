@@ -142,6 +142,15 @@ function normalisePath(path) {
         side: ['left', 'right', 'front', 'back'].includes(s.side) ? s.side : null,
         wall: WALLS.includes(s.wall) ? s.wall : null,
         end: ENDS.includes(s.end) ? s.end : null,
+        // WHERE THE SHOPPER PUT IT.
+        // A fraction of the floor, 0..1, and only present when somebody
+        // dragged the piece there. Everything else in this file DEDUCES a
+        // position from the order stops were met in; this is the one field
+        // that does not have to, so it outranks all of it.
+        x: typeof s.x === 'number' && s.x >= 0 && s.x <= 1 ? s.x : null,
+        y: typeof s.y === 'number' && s.y >= 0 && s.y <= 1 ? s.y : null,
+        orientation: s.orientation === 'horizontal' ? 'horizontal'
+          : s.orientation === 'vertical' ? 'vertical' : null,
       };
     });
 }
@@ -239,7 +248,7 @@ function assembleLayout(walks, opts) {
         if (pair) identity = pair;
       }
       const key = `${stop.kind}|${identity}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [] });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [], points: [], orientations: [] });
       if (stop.kind === 'lane') stops.get(key).names.push(stop.ref);
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
@@ -250,6 +259,8 @@ function assembleLayout(walks, opts) {
       // Score each end where it was actually met, so an aisle becomes a run
       // with two positions rather than one averaged midpoint.
       if (stop.end) e.ends[stop.end].push(walkScores[i]);
+      if (stop.x !== null && stop.y !== null) e.points.push({ x: stop.x, y: stop.y });
+      if (stop.orientation) e.orientations.push(stop.orientation);
       if (walk.userId) e.users.add(walk.userId);
 
       // A lane (the cross-aisle, Walmart's Action Alley) is a CONNECTOR: it runs
@@ -308,7 +319,18 @@ function assembleLayout(walks, opts) {
     const position = index + 1;
     byWall[wall.value || 'unknown'].push(e.ref);
 
+    // The median of what people dragged it to. One contributor placing it
+    // carelessly cannot drag the agreed spot far, and a stop nobody placed
+    // reports null rather than a position invented from tap order.
+    const placedAt = e.points.length
+      ? { x: Number(median(e.points.map((q) => q.x)).toFixed(3)),
+          y: Number(median(e.points.map((q) => q.y)).toFixed(3)),
+          placedBy: e.points.length }
+      : { x: null, y: null, placedBy: 0 };
+
     const common = {
+      ...placedAt,
+      orientation: majority(e.orientations).value,
       position_index: position,
       side: side.value,
       sideAgreement: Number(side.agreement.toFixed(2)),
@@ -395,6 +417,9 @@ function assembleLayout(walks, opts) {
     wallsObserved: WALLS.filter((w) => byWall[w].length > 0),
     walkCount: list.length,
     contributorCount: contributors.size,
+    // How much of this plan is somewhere a person put it, rather than
+    // somewhere the order of their taps implied.
+    placedCount: scored.filter((e) => e.points.length > 0).length,
     // How many walks could be tied to what was already known. A store where
     // this stays 0 is being mapped by people whose walks never overlap, and
     // its plan is a guess stitched from unrelated fragments.

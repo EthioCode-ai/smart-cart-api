@@ -619,3 +619,82 @@ describe('a partial walk does not reorder the shop', () => {
     expect(r.aisles).toHaveLength(2);
   });
 });
+
+// ============================================================
+// Where the shopper put it
+// ============================================================
+describe('dragged placements', () => {
+  const at = (ref, x, y, orientation) => ({ kind: 'aisle', ref, x, y, orientation });
+
+  test('a position inside the floor is kept', () => {
+    const p = normalisePath([at('A1', 0.2, 0.8, 'horizontal')])[0];
+    expect(p.x).toBe(0.2);
+    expect(p.y).toBe(0.8);
+    expect(p.orientation).toBe('horizontal');
+  });
+
+  test('a position outside the floor is refused, not clamped', () => {
+    // Clamping would turn a nonsense coordinate into a plausible one, which
+    // is worse than having none.
+    const p = normalisePath([at('A1', 5, -1, 'sideways')])[0];
+    expect(p.x).toBeNull();
+    expect(p.y).toBeNull();
+    expect(p.orientation).toBeNull();
+  });
+
+  test('a stop with no position reports null, never a guess from tap order', () => {
+    const p = normalisePath([{ kind: 'aisle', ref: 'A1' }])[0];
+    expect(p.x).toBeNull();
+    expect(p.y).toBeNull();
+  });
+
+  test('two contributors who place it slightly differently agree on the middle', () => {
+    const r = assembleLayout([
+      { path: [at('A1', 0.20, 0.80), aisle('A3')], userId: 'u1' },
+      { path: [at('A1', 0.24, 0.82), aisle('A3')], userId: 'u2' },
+    ]);
+    const a1 = r.aisles.find((a) => a.aisle_number === 'A1');
+    expect(a1.x).toBeCloseTo(0.22, 2);
+    expect(a1.y).toBeCloseTo(0.81, 2);
+    expect(a1.placedBy).toBe(2);
+  });
+
+  test('one careless placement cannot drag the agreed spot far', () => {
+    // Median, not mean: the outlier is outvoted rather than averaged in.
+    const r = assembleLayout([
+      { path: [at('A1', 0.20, 0.80)], userId: 'u1' },
+      { path: [at('A1', 0.21, 0.81)], userId: 'u2' },
+      { path: [at('A1', 0.95, 0.05)], userId: 'u3' },
+    ]);
+    expect(r.aisles[0].x).toBeCloseTo(0.21, 2);
+  });
+
+  test('an aisle nobody dragged stays unplaced beside one that was', () => {
+    const r = assembleLayout([{ path: [at('A1', 0.2, 0.8), aisle('A3')] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A3').x).toBeNull();
+    expect(r.aisles.find((a) => a.aisle_number === 'A3').placedBy).toBe(0);
+  });
+
+  test('orientation is a majority vote across contributors', () => {
+    const r = assembleLayout([
+      { path: [at('A1', 0.2, 0.8, 'horizontal')] },
+      { path: [at('A1', 0.2, 0.8, 'horizontal')] },
+      { path: [at('A1', 0.2, 0.8, 'vertical')] },
+    ]);
+    expect(r.aisles[0].orientation).toBe('horizontal');
+  });
+
+  test('placedCount says how much of the plan a person actually put somewhere', () => {
+    const r = assembleLayout([{ path: [at('A1', 0.2, 0.8), aisle('A3'), aisle('A5')] }]);
+    expect(r.placedCount).toBe(1);
+  });
+
+  test('landmarks and zones can be placed too, not just aisles', () => {
+    const r = assembleLayout([{ path: [
+      { kind: 'landmark', ref: 'pharmacy', x: 0.1, y: 0.9 },
+      { kind: 'zone', ref: 'dairy', x: 0.5, y: 0.1 },
+    ] }]);
+    expect(r.landmarks[0].x).toBe(0.1);
+    expect(r.zones[0].y).toBe(0.1);
+  });
+});
