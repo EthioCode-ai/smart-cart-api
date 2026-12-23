@@ -612,6 +612,23 @@ router.get('/:storeId', async (req, res) => {
         .map((a) => [a.aisle_number, a.wall])
     );
 
+    // WHERE SOMEBODY DRAGGED IT.
+    // The aisles above are built from the store_aisles TABLE, which has no
+    // coordinates - the placements live in store_layout.aisles, the assembled
+    // jsonb. Without this merge a shopper could drag a whole store into shape
+    // and the store map would still show the deduced layout, which is most of
+    // the way to not having built the feature.
+    const placementByAisle = new Map(
+      (assembled.rows[0]?.aisles || [])
+        .filter((a) => typeof a.x === 'number' && typeof a.y === 'number')
+        .map((a) => [a.aisle_number, { x: a.x, y: a.y, orientation: a.orientation, placedBy: a.placedBy || 0 }]),
+    );
+    const placementByLandmark = new Map(
+      (assembled.rows[0]?.points_of_interest || [])
+        .filter((l) => typeof l.x === 'number' && typeof l.y === 'number')
+        .map((l) => [l.entrance_type, { x: l.x, y: l.y, placedBy: l.placedBy || 0 }]),
+    );
+
     const wallFor = (aisleNumber) => {
       const key = String(aisleNumber || '').trim().toUpperCase();
       const inf = inferred[key];
@@ -649,6 +666,7 @@ router.get('/:storeId', async (req, res) => {
       positionIndex: e.position_index ?? null,
       nearAisle: e.near_aisle ?? null,
       side: e.side ?? null,
+      ...(placementByLandmark.get(e.entrance_type) || { x: null, y: null, placedBy: 0 }),
       verifiedCount: e.verified_count,
     }));
 
@@ -666,7 +684,14 @@ router.get('/:storeId', async (req, res) => {
         aisles: sortAisles(aisles.map((a) => a.aisleNumber))
           .map((n) => aisles.find((a) => a.aisleNumber === n))
           .filter(Boolean)
-          .map((a) => ({ ...a, ...wallFor(a.aisleNumber), bay: bayOf(a.aisleNumber) })),
+          .map((a) => ({
+            ...a,
+            ...wallFor(a.aisleNumber),
+            bay: bayOf(a.aisleNumber),
+            // null when nobody has placed it, never a position worked out
+            // from the order taps arrived in.
+            ...(placementByAisle.get(a.aisleNumber) || { x: null, y: null, orientation: null, placedBy: 0 }),
+          })),
 
         // CORRIDORS, NOT FACES. A1 and A2 are two sides of one walkway, so
         // 26 aisle numbers at Store 100 are about 16 places to walk. Items
@@ -706,6 +731,10 @@ router.get('/:storeId', async (req, res) => {
         // reach the back wall directly instead of going round the perimeter.
         lanes: (assembled.rows[0]?.sections || []).filter((x) => x.kind === 'lane'),
         backWallDepartments: backWallDepartments(store.format_key),
+        // How much of this floor a person actually put somewhere, as opposed
+        // to deduced. Zero means the map is still entirely a deduction.
+        placedCount: placementByAisle.size + placementByLandmark.size
+          + (assembled.rows[0]?.sections || []).filter((z) => typeof z.x === 'number').length,
         stats: {
           totalAisles: stats.total_aisles,
           mappedAisles: stats.mapped_aisles,
