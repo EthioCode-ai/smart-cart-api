@@ -16,6 +16,8 @@
 -- is stored as a fact rather than inferred from the absence of rows.
 -- ============================================================
 
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
 -- ── The dictionary, as shipped ──────────────────────────────
 -- Mirrors additives.csv. `screen` is the tier that decides whether a finding
 -- ever reaches a shopper; `source` is the agency page behind it, because a
@@ -111,6 +113,32 @@ ALTER TABLE products ADD COLUMN IF NOT EXISTS gmo_package_review TEXT
   CHECK (gmo_package_review IN ('pending', 'reviewed'));
 
 CREATE INDEX IF NOT EXISTS idx_products_screen_status ON products (additive_screen_status);
+
+-- ── Adopt the panels we already had ─────────────────────────
+-- 34 products carry ingredient text in the old `ingredients` TEXT column.
+-- They are labels we already hold and there is no reason to screen the 19
+-- Walmart panels and ignore them. Copied rather than read in place because
+-- the old column's contract is muddled - one migration declares it JSONB
+-- while the product route writes a raw string into it - and the screening
+-- path should not inherit that ambiguity.
+--
+-- 'prior_import', NOT 'open_food_facts'. The first run of this stamped the
+-- latter on all 34 on the grounds that products.js has an Open Food Facts
+-- path - but 17 of them are WMT-keyed, which OFF has no data for, and all 17
+-- turned out byte-identical to Avi's Walmart drop. Guessing a provenance and
+-- storing it as fact is the same mistake as a defaulted wall becoming
+-- evidence. The loader re-stamps what it can actually attribute.
+--
+-- Idempotent: only fills where nothing has been recorded yet, so re-running
+-- never overwrites a better capture.
+UPDATE products
+   SET ingredients_text = btrim(ingredients),
+       ingredients_source = COALESCE(ingredients_source, 'prior_import'),
+       ingredients_read_at = COALESCE(ingredients_read_at, now())
+ WHERE ingredients_text IS NULL
+   AND ingredients IS NOT NULL
+   AND btrim(ingredients) <> ''
+   AND btrim(ingredients) NOT IN ('[]', 'null', '""');
 
 -- ── What a shopper asked to be told about ───────────────────
 -- Default FALSE on both. An alert about someone's food is not something to
