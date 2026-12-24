@@ -58,7 +58,16 @@ const GUARD = /is_age_restricted\s*=\s*FALSE/i;
 // review queue: a human decides whether a pending price is real, and alcohol
 // prices are tracked on purpose. Hiding the product's name there would leave
 // the reviewer judging a bare number.
-const STAFF_FILES = ['routes/admin.js'];
+// Staff-only, behind authenticate + requireAdmin, and deliberately NOT
+// filtered: an operator managing the catalogue has to SEE the age-restricted
+// rows. Finding the ones wrongly flagged - or wrongly not, as three wines
+// were - is the whole job. Hiding them from the tool that fixes them would
+// be absurd.
+const STAFF_FILES = [
+  'routes/admin.js',
+  'routes/adminCatalogue.js',
+  'routes/adminUsers.js',
+];
 
 // Enrichment workers deliberately read age-restricted rows; see the second
 // describe block. Named here so the coverage test can exempt them.

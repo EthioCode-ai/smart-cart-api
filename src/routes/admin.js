@@ -30,6 +30,11 @@ const router = express.Router();
 // a per-route gate is one a later route forgets.
 router.use(authenticate, requireAdmin);
 
+// Sub-routers, mounted INSIDE the gate above so they inherit it. Keeping one
+// gate in one place is why they are not mounted separately in server.js.
+router.use('/catalogue', require('./adminCatalogue'));
+router.use('/users', require('./adminUsers'));
+
 // ── GET /api/admin/pending-prices ───────────────────────────
 // List quarantined market_prices writes, newest first.
 // Query params:
