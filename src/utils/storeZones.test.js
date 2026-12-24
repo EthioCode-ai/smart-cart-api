@@ -1,6 +1,6 @@
 const {
   WALLS, zonesForFormat, zoneByKey, hasGeneralMerchandise,
-  presumedWallForDepartment, backWallDepartments, applyPresumedWalls,
+  presumedWallForDepartment, backWallDepartments, applyPresumedWalls, shapeForZone,
 } = require('./storeZones');
 
 describe('zonesForFormat', () => {
@@ -367,5 +367,37 @@ describe('resolveWall', () => {
     expect(resolveWall([]).wall).toBeNull();
     expect(resolveWall([{ wall: null, wallSource: 'observed' }]).wall).toBeNull();
     expect(resolveWall(null).wall).toBeNull();
+  });
+});
+
+// ============================================================
+// A department is not one shape
+// ============================================================
+describe('shapeForZone', () => {
+  test('service counters are strips, not blocks', () => {
+    // A few feet deep, running along a wall for as far as the refrigeration
+    // does. Drawn as a block each one swallowed a quarter of the canvas.
+    ['deli', 'meat_seafood', 'dairy', 'specialty_cheese', 'prepared_foods']
+      .forEach((k) => expect(shapeForZone(k)).toBe('counter'));
+  });
+
+  test('the places you walk into are sections', () => {
+    ['produce', 'bakery', 'frozen', 'pantry', 'electronics', 'apparel_women']
+      .forEach((k) => expect(shapeForZone(k)).toBe('section'));
+  });
+
+  test('an unknown department is a section, which is the safer wrong answer', () => {
+    // Too big is visible and draggable; a strip where an area belongs reads
+    // as a shop with nothing in it.
+    expect(shapeForZone('something_new')).toBe('section');
+    expect(shapeForZone(null)).toBe('section');
+  });
+
+  test('every zone a format serves carries a shape', () => {
+    const { zones } = zonesForFormat('walmart:supercenter');
+    expect(zones.length).toBeGreaterThan(40);
+    zones.forEach((z) => expect(['counter', 'section']).toContain(z.shape));
+    expect(zones.find((z) => z.key === 'deli').shape).toBe('counter');
+    expect(zones.find((z) => z.key === 'produce').shape).toBe('section');
   });
 });

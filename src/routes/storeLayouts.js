@@ -10,7 +10,7 @@ const { authenticate } = require('../middleware/auth');
 const { landmarksForFormat, lanesForFormat } = require('../utils/storeLandmarks');
 const { assembleLayout } = require('../utils/layoutAssembly');
 const {
-  zonesForFormat, applyPresumedWalls, backWallDepartments,
+  zonesForFormat, applyPresumedWalls, backWallDepartments, shapeForZone,
   inferWallsFromStock, resolveWall, WALLS,
 } = require('../utils/storeZones');
 const { routeOrder } = require('../utils/routeOrder');
@@ -769,7 +769,12 @@ router.get('/:storeId', async (req, res) => {
         }, {}),
         // Areas with no aisle number: a Supercenter's Clothing, Home and
         // Electronics floor, and the fresh departments that run along a wall.
-        zones: (assembled.rows[0]?.sections || []).filter((x) => x.kind !== 'lane'),
+        // `shape` says whether this is a counter running a wall or an area a
+        // shopper walks into, so the floor plan does not draw a Deli the size
+        // of Produce. It lives with the zone model, not in the app.
+        zones: (assembled.rows[0]?.sections || [])
+          .filter((x) => x.kind !== 'lane')
+          .map((z) => ({ ...z, shape: shapeForZone(z.zone_key) })),
         // Lanes: connectors that cut across the runs. A route can use one to
         // reach the back wall directly instead of going round the perimeter.
         lanes: (assembled.rows[0]?.sections || []).filter((x) => x.kind === 'lane'),

@@ -237,10 +237,39 @@ function hasGeneralMerchandise(formatKey) {
  * Zones to offer for a store format.
  * @returns {{zones: Array, groups: string[], isPreset: boolean, hasGeneralMerchandise: boolean}}
  */
+// ── WHAT SHAPE A DEPARTMENT IS ON THE FLOOR ──────────────────
+// A department is not one shape. The Deli, the meat case, the dairy wall and
+// the cheese counter are SERVICE COUNTERS: a few feet deep, running along a
+// wall for as far as the refrigeration does. Produce, Bakery, Frozen and the
+// whole general-merchandise floor are AREAS a shopper walks into.
+//
+// Drawing both as the same box made the counters swallow a quarter of the
+// canvas each and left no room for the sections that genuinely are that big.
+// This is store knowledge, not a drawing preference, so it ships with the
+// zone rather than being guessed in the app.
+//
+// Dairy is a counter even though it is long: it is a wall of coolers one
+// person deep, not floor you cross.
+const COUNTER_ZONES = new Set([
+  'deli',
+  'meat_seafood',
+  'dairy',
+  'specialty_cheese',
+  'prepared_foods',
+  'seafood',
+  'butcher',
+  'cheese',
+]);
+
+/** 'counter' - a strip along a wall. 'section' - an area you walk into. */
+function shapeForZone(key) {
+  return COUNTER_ZONES.has(String(key || '').toLowerCase()) ? 'counter' : 'section';
+}
+
 function zonesForFormat(formatKey) {
   const key = String(formatKey || '').toLowerCase();
   const preset = ZONE_PRESETS[key];
-  const zones = (preset || GENERIC_ZONES).map((z) => ({ ...z }));
+  const zones = (preset || GENERIC_ZONES).map((z) => ({ ...z, shape: shapeForZone(z.key) }));
   const groups = [];
   zones.forEach((z) => { if (z.group && !groups.includes(z.group)) groups.push(z.group); });
   return {
@@ -444,6 +473,7 @@ module.exports = {
   GENERIC_ZONES,
   DEPARTMENT_WALL,
   zonesForFormat,
+  shapeForZone,
   zoneByKey,
   hasGeneralMerchandise,
   presumedWallForDepartment,
