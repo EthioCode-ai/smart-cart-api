@@ -51,7 +51,38 @@ edits your own local draft.
 
 ## Auth
 
-Sign in with your normal Smart Cart account. `users.role` must be `'admin'`;
+**Sign in with Google.** The admin account is Google-linked and has **no
+password**, so the password form could never work for it — Google is the
+primary route and the password form below it is only for accounts that do
+have one.
+
+The button sends **only the ID token**. The server verifies it against Google,
+requires the audience to be one of our own OAuth clients, and takes the email
+and subject from the verified claims — nothing the caller sends is read. (That
+endpoint previously treated the token as optional and read the identity out of
+the request body; see `src/routes/auth.google.test.js`.)
+
+### Setting up the OAuth client — one-time
+
+1. Google Cloud Console → **APIs & Services → Credentials**
+2. **Create credentials → OAuth client ID → Web application**
+3. **Authorised JavaScript origins**: `https://smart-cart-admin-pi.vercel.app`
+   (add `http://localhost:5173` too if you want `npm run dev` to work)
+4. Copy the client ID, then:
+   - Vercel → this project → Environment Variables →
+     `VITE_GOOGLE_CLIENT_ID` = the new client ID
+   - Render → the API → `GOOGLE_CLIENT_IDS` = the three existing client IDs
+     plus this new one, comma-separated. The backend defaults to the three
+     mobile ones, so this variable only needs setting once the web client
+     exists.
+5. Redeploy both.
+
+Until step 4 is done the portal says so rather than showing a button that
+cannot work.
+
+## Account roles
+
+`users.role` must be `'admin'`;
 everyone else gets 403 on every route, verified in production against all four
 endpoints. Grant with an explicit UPDATE — never from anything a client sends:
 

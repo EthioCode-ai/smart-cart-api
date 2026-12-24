@@ -48,6 +48,27 @@ export async function signIn(email, password) {
   return data;
 }
 
+/**
+ * Google sign-in.
+ *
+ * Sends ONLY the ID token. The server derives the email and the Google
+ * subject from the verified claims and ignores anything else the caller
+ * says - which is the whole point of the fix that went in alongside this.
+ * Sending an email here would be sending something that is not read.
+ */
+export async function signInWithGoogle(idToken) {
+  const res = await fetch(`${API}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
+  });
+  const body = await parse(res);
+  const data = body.data || body;
+  accessToken = data.accessToken;
+  if (data.refreshToken) sessionStorage.setItem(REFRESH_KEY, data.refreshToken);
+  return data;
+}
+
 async function refresh() {
   const token = getRefresh();
   if (!token) throw Object.assign(new Error('Signed out'), { status: 401 });

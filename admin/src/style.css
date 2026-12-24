@@ -90,3 +90,10 @@ a { color: var(--accent); }
 .empty { color: var(--faint); font-size: 13.5px; line-height: 1.6; padding: 26px 0; }
 .foot { color: var(--faint); font-size: 12px; line-height: 1.6; margin-top: 26px;
   border-top: 1px solid var(--line); padding-top: 14px; }
+
+/* The divider between Google and the password form. Google is above it
+   because the admin account has no password; the form below exists for
+   accounts that do. */
+.or { display: flex; align-items: center; gap: 10px; color: var(--faint);
+  font-size: 12px; margin: 0 0 14px; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }

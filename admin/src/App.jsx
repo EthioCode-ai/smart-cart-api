@@ -17,7 +17,8 @@
 // it at once.
 // ============================================================
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { admin, signIn, signOut, hasSession } from './api.js';
+import { admin, signIn, signInWithGoogle, signOut, hasSession } from './api.js';
+import GoogleButton from './GoogleButton.jsx';
 import { tierOf, AGENCY, PERSONAL } from './tiers.js';
 
 /** The panel, with every matched phrase marked in place. */
@@ -202,6 +203,23 @@ export default function App() {
 
   useEffect(() => { if (me) load(); }, [review, tier]);   // eslint-disable-line
 
+  // Google first, because the admin account is Google-only and has no
+  // password. Only the ID token is sent; the server reads the identity from
+  // the verified claims and ignores anything else.
+  const doGoogle = useCallback(async (idToken) => {
+    setBusy(true); setErr(null);
+    try {
+      await signInWithGoogle(idToken);
+      await load();
+    } catch (e2) {
+      setErr(e2.status === 403
+        ? 'That Google account is not staff.'
+        : e2.message);
+    } finally {
+      setBusy(false);
+    }
+  }, [load]);
+
   const doSignIn = async (e) => {
     e.preventDefault();
     setBusy(true); setErr(null);
@@ -237,10 +255,19 @@ export default function App() {
         <form className="login" onSubmit={doSignIn}>
           <h1>Smart Cart — Admin</h1>
           <p>
-            Sign in with your Smart Cart account. Staff only; everyone else gets a 403
+            Sign in with your Smart Cart account. Staff only — everyone else gets a 403
             whatever they do here.
           </p>
           {err && <div className="msg err">{err}</div>}
+
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 16 }}>
+            <GoogleButton onToken={doGoogle} onError={setErr} disabled={busy} />
+          </div>
+
+          {/* Kept for accounts that do have a password. The admin account
+              does not, which is why Google is above and not below. */}
+          <div className="or">or sign in with a password</div>
+
           <input
             type="email" placeholder="Email" autoComplete="username"
             value={email} onChange={(e) => setEmail(e.target.value)} required
