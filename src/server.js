@@ -97,12 +97,38 @@ app.get('/', (req, res) => {
   });
 });
 
+// WHICH BUILD IS ANSWERING.
+//
+// Added because a deploy could not be confirmed from outside: a push
+// landed, the service stayed healthy, and there was no way to tell
+// whether the new code or the old code was serving. Responses are often
+// deliberately identical across a change - a fix that records something
+// internally looks the same from the outside - so "it returned 200" is
+// not evidence that the deploy took.
+//
+// RENDER_GIT_COMMIT is set by Render on every build. It is null when the
+// server runs anywhere else, which is the honest answer rather than a
+// fabricated one. The repository is public, so the SHA reveals nothing.
+//
+// startedAt is here for the same question asked a different way: if the
+// commit is unavailable, a changed start time still proves a restart.
+const BUILD = {
+  commit: process.env.RENDER_GIT_COMMIT
+    ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7)
+    : null,
+  branch: process.env.RENDER_GIT_BRANCH || null,
+  startedAt: new Date().toISOString(),
+};
+
 app.get('/health', async (req, res) => {
+  // Reported on BOTH paths. An unhealthy response is exactly when the
+  // question "which build is this?" matters most.
+  const build = { ...BUILD, uptimeSeconds: Math.round(process.uptime()) };
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'healthy', database: 'connected' });
+    res.json({ status: 'healthy', database: 'connected', build });
   } catch (error) {
-    res.status(503).json({ status: 'unhealthy', database: 'disconnected' });
+    res.status(503).json({ status: 'unhealthy', database: 'disconnected', build });
   }
 });
 
