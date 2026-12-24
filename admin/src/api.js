@@ -139,6 +139,13 @@ export const admin = {
   store: (id) => call(`/api/admin/stores/${id}`),
   updateStore: (id, patch) => call(`/api/admin/stores/${id}`, { method: 'PATCH', body: patch }),
 
+  // ── Floor plans ──────────────────────────────────────────
+  layout: (storeId) => call(`/api/admin/layout/${storeId}`),
+  saveLayout: (storeId, items, note) =>
+    call(`/api/admin/layout/${storeId}`, { method: 'PUT', body: { items, note } }),
+  clearPlacement: (storeId, kind, ref) =>
+    call(`/api/admin/layout/${storeId}/${kind}/${encodeURIComponent(ref)}`, { method: 'DELETE' }),
+
   // ── Price quarantine ─────────────────────────────────────
   pendingPrices: (reason) => call(`/api/admin/pending-prices${qs({ reason })}`),
   promotePrice: (id) => call(`/api/admin/pending-prices/${id}/promote`, { method: 'POST', body: {} }),

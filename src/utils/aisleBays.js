@@ -179,42 +179,58 @@ function ladderBays(labels) {
 
   const out = [];
   const prefixes = [...byPrefix.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
   for (const prefix of prefixes) {
     const g = byPrefix.get(prefix);
     const span = Math.ceil(g.max / 2);
 
-    // DENSITY, OR THE LADDER INVENTS A WHOLE RUN.
-    // Filling 1..max is only safe where the catalogue already covers most of
-    // the run, which is the case for the grocery grid: Store 100 holds 15 of
-    // the 16 A-bays, so the one hole is plainly a corridor we have not priced.
-    // It is NOT the case for its sparse prefixes - 6 F-bays reaching F34, 4
-    // H-bays reaching H31 - where those numbers are far more likely to be
-    // section or shelf-tag codes than a numbered run starting at 1. Filling
-    // those produced 23 corridors nobody has any evidence for, which is the
-    // invented-layout failure this whole model exists to avoid.
+    // TWO GUARDS, AND BOTH WERE EARNED BY REAL DATA.
     //
-    // So a sparse prefix lists only what we hold, and a shopper who finds a
-    // real corridor there reaches it through the catalogue, not a guess.
+    // DENSITY. Filling 1..max is only safe where the catalogue already covers
+    // most of a run. Store 100 holds 15 of 16 A-bays, so the one hole is
+    // plainly an unpriced corridor - but it holds 6 F-bays reaching F34 and 4
+    // H-bays reaching H31, where those numbers are far likelier to be section
+    // codes than a run starting at 1. Filling those conjured 23 corridors.
     const dense = g.bays.size >= 3 && g.bays.size / span >= 0.6;
 
+    // GAP LENGTH. Density alone is not enough. Store 100's J aisles run
+    // J1-J9, J14, J15 and then J26 - dense enough to pass - and filling it
+    // invented J17 through J23. One missing bay between priced ones is an
+    // unpriced corridor; four in a row means the far number is a one-off
+    // label, not four aisles we somehow never saw.
+    const MAX_GAP_RUN = 2;
+
+    // Work out which gaps are short enough to fill BEFORE emitting anything,
+    // so the loop below has no index arithmetic to get wrong.
+    const fillable = new Set();
+    if (dense) {
+      for (let low = 1; low <= g.max; low += 2) {
+        if (g.bays.has(low)) continue;
+        let run = [];
+        let k = low;
+        while (k <= g.max && !g.bays.has(k)) { run.push(k); k += 2; }
+        if (run.length <= MAX_GAP_RUN) run.forEach((n) => fillable.add(n));
+        low = k - 2;                       // skip past the run just measured
+      }
+    }
+
     for (let low = 1; low <= g.max; low += 2) {
-      const known = g.bays.get(low);
       const impliedFaces = [`${prefix}${low}`, `${prefix}${low + 1}`];
+      const known = g.bays.get(low);
       if (known) {
         out.push({ ...known, source: 'catalogue', impliedFaces });
-        continue;
+      } else if (fillable.has(low)) {
+        out.push({
+          bay: `${prefix}${low}|${prefix}${low + 1}`,
+          prefix,
+          low,
+          faces: [],
+          facesSeen: 0,
+          pairing: 'convention',
+          source: 'gap',
+          impliedFaces,
+        });
       }
-      if (!dense) continue;
-      out.push({
-        bay: `${prefix}${low}|${prefix}${low + 1}`,
-        prefix,
-        low,
-        faces: [],
-        facesSeen: 0,
-        pairing: 'convention',
-        source: 'gap',
-        impliedFaces,
-      });
     }
   }
   return out;

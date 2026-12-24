@@ -209,6 +209,39 @@ describe('ladderBays', () => {
     ]);
   });
 
+  // ── The gap-length guard ──────────────────────────────────
+  // Earned by real data: Store 100's J aisles are J1-J9, J14, J15 and then
+  // J26. That is dense enough to pass the density test, and filling it
+  // invented J17 through J23 - five corridors nothing suggests exist.
+  test('a long run of missing bays is not filled, however dense the prefix', () => {
+    const r = ladderBays([
+      'J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J14', 'J15', 'J26',
+    ]);
+    const bays = r.map((b) => b.bay);
+    expect(bays).toContain('J11|J12');          // a single gap: real corridor
+    expect(bays).not.toContain('J17|J18');      // four in a row: not invented
+    expect(bays).not.toContain('J19|J20');
+    expect(bays).not.toContain('J21|J22');
+    expect(bays).not.toContain('J23|J24');
+    expect(bays).toContain('J25|J26');          // catalogued, always kept
+  });
+
+  test('two missing in a row is still filled; three is not', () => {
+    const two = ladderBays(['A1', 'A3', 'A5', 'A11', 'A13', 'A15'])
+      .filter((b) => b.source === 'gap').map((b) => b.bay);
+    expect(two).toEqual(['A7|A8', 'A9|A10']);
+
+    const three = ladderBays(['A1', 'A3', 'A5', 'A7', 'A9', 'A11', 'A19', 'A21', 'A23'])
+      .filter((b) => b.source === 'gap');
+    expect(three).toEqual([]);
+  });
+
+  test('every catalogued bay survives both guards', () => {
+    const faces = ['A1', 'A3', 'A5', 'A99'];
+    const bays = ladderBays(faces).map((b) => b.bay);
+    expect(bays).toContain('A99|A100');
+  });
+
   test('unnumbered labels and rubbish do not throw', () => {
     expect(ladderBays(['Specialty Cheese', null, undefined, ''])).toEqual([]);
     expect(ladderBays([])).toEqual([]);

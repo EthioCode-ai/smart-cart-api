@@ -19,12 +19,14 @@ import Review from './pages/Review.jsx';
 import Users from './pages/Users.jsx';
 import Stores from './pages/Stores.jsx';
 import Prices from './pages/Prices.jsx';
+import LayoutEditor from './pages/Layout.jsx';
 
 const NAV = [
   { path: 'overview', label: 'Overview' },
   { path: 'catalogue', label: 'Catalogue' },
   { path: 'stores', label: 'Stores' },
   { path: 'prices', label: 'Price quarantine' },
+  { path: 'layout', label: 'Floor plans' },
   { path: 'review', label: 'Label review' },
   { path: 'users', label: 'Accounts' },
 ];
@@ -115,6 +117,7 @@ export default function App() {
     catalogue: Catalogue,
     stores: Stores,
     prices: Prices,
+    layout: LayoutEditor,
     review: Review,
     users: Users,
   }[route.path] || Overview;

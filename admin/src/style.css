@@ -173,3 +173,50 @@ a { color: var(--accent); }
 .field input[type=text], .field input:not([type]) { width: 100%; background: var(--panel-2);
   border: 1px solid var(--line); color: var(--text); border-radius: 7px;
   padding: 7px 10px; font-size: 13px; }
+
+/* ── Floor editor ──────────────────────────────────────────
+   Built for a mouse and an afternoon, not a thumb in an aisle. Source is
+   carried by BORDER STYLE as well as colour: a convention must never look
+   identical to a measurement. */
+.editor-top { display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.editor-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.editor { display: flex; gap: 14px; align-items: flex-start; }
+.floor { position: relative; flex: 1; min-width: 0; background: var(--panel);
+  border: 2px solid var(--line); border-radius: 9px; overflow: hidden;
+  user-select: none; cursor: crosshair; }
+.wall { position: absolute; font-size: 9.5px; letter-spacing: 1px; font-weight: 700;
+  color: var(--faint); pointer-events: none; }
+.wall-back { top: 5px; left: 0; width: 100%; text-align: center; }
+.wall-front { bottom: 5px; left: 0; width: 100%; text-align: center; }
+.wall-left { left: 5px; top: 48%; }
+.wall-right { right: 5px; top: 48%; }
+
+.piece { position: absolute; display: flex; align-items: center; justify-content: center;
+  border-radius: 4px; cursor: grab; overflow: hidden; padding: 0 2px; }
+.piece span { font-size: 10px; font-weight: 650; text-align: center; line-height: 1.15;
+  pointer-events: none; }
+.piece.sel { outline: 2px solid var(--warn); outline-offset: 1px; z-index: 5; }
+.p-aisle { background: rgba(230,232,236,.92); color: #11151c; border: 2px solid var(--accent); }
+.p-zone { background: rgba(232,182,76,.16); color: var(--warn); border: 2px solid var(--warn); }
+.p-landmark { background: transparent; color: var(--text); border: 1px dashed var(--faint); }
+.p-lane { background: rgba(155,120,255,.18); color: #b9a6ff; border: 2px solid #8a6cff; }
+/* Contributor placements are dimmer; nothing is dashed-solid by accident. */
+.s-contributor { opacity: .72; }
+.s-admin { opacity: 1; }
+.band { position: absolute; border: 1px solid var(--accent);
+  background: rgba(106,169,255,.12); pointer-events: none; }
+
+.tray { width: 212px; flex: 0 0 212px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 9px; padding: 12px;
+  max-height: 620px; overflow: auto; }
+.tray h4 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--dim); font-weight: 600; }
+.tray h5 { margin: 12px 0 5px; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--faint); font-weight: 500; }
+.tray-item { display: block; width: 100%; text-align: left; background: var(--panel-2);
+  border: 1px solid var(--line); color: var(--dim); border-radius: 6px;
+  padding: 5px 8px; font-size: 12px; margin-bottom: 4px; }
+.tray-item:hover { border-color: var(--accent); color: var(--text); }
+kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px;
+  padding: 0 4px; font-size: 10.5px; font-family: ui-monospace, monospace; margin: 0 2px; }
