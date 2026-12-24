@@ -15,6 +15,7 @@
 // ============================================================
 import React, { useCallback, useEffect, useState } from 'react';
 import { admin } from '../api.js';
+import UserDetail from './UserDetail.jsx';
 
 export default function Users({ me }) {
   const [rows, setRows] = useState(null);
@@ -23,6 +24,7 @@ export default function Users({ me }) {
   const [err, setErr] = useState(null);
   const [ok, setOk] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [openId, setOpenId] = useState(null);
 
   const load = useCallback(() => {
     setErr(null);
@@ -45,10 +47,12 @@ export default function Users({ me }) {
       {err && <div className="msg err">{err}</div>}
       {ok && <div className="msg ok">{ok}</div>}
 
+      {openId && <UserDetail userId={openId} onClose={() => setOpenId(null)} />}
+
       <table className="grid">
         <thead>
           <tr>
-            <th>Account</th><th>Signs in with</th><th>Role</th>
+            <th>Account</th><th>Last seen</th><th>Signs in with</th><th>Role</th>
             <th>Contributions</th><th>Lists</th><th>Sessions</th><th />
           </tr>
         </thead>
@@ -59,8 +63,16 @@ export default function Users({ me }) {
             return (
               <tr key={u.id}>
                 <td>
-                  {u.name || <span className="dim">unnamed</span>}
+                  <button className="linkish" onClick={() => setOpenId(u.id)}
+                    title="Where this account came from">
+                    {u.name || <span className="dim">unnamed</span>}
+                  </button>
                   <div className="mono-sm">{u.email}</div>
+                </td>
+                <td className="mono-sm">
+                  {u.last_seen_at
+                    ? new Date(u.last_seen_at).toISOString().slice(0, 10)
+                    : <span className="dim">—</span>}
                 </td>
                 <td>
                   {u.has_google && <span className="pill">Google</span>}

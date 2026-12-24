@@ -14,12 +14,24 @@ const { query, transaction, successResponse, errorResponse } = require('../model
 // must agree, and this is the one that decides.
 const REFRESH_TOKEN_MS = 365 * 24 * 60 * 60 * 1000;   // matches REFRESH_TOKEN_TTL
 
-const { 
-  authenticate, 
-  generateAccessToken, 
-  generateRefreshToken, 
-  verifyRefreshToken 
+const {
+  authenticate,
+  generateAccessToken,
+  generateRefreshToken,
+  verifyRefreshToken
 } = require('../middleware/auth');
+
+// Sign-in provenance. Every one of these is non-fatal by construction -
+// see src/services/signinLog.js - so none of them is awaited for its
+// success, only for its ordering.
+const {
+  recordLoginEvent,
+  stampSignupProvenance,
+  touchLastSeen,
+  describeSession,
+  pruneExpiredLoginEvents,
+  recordRefreshIfChanged,
+} = require('../services/signinLog');
 
 const router = express.Router();
 
@@ -78,6 +90,15 @@ router.post('/register', async (req, res) => {
       [user.id, refreshToken, expiresAt]
     );
 
+    // Where this account came from. Stamped here, in the branch that
+    // actually creates the user, so a later sign-in can never overwrite it.
+    const ctx = await recordLoginEvent(req, {
+      event: 'register', outcome: 'success', userId: user.id,
+      email: user.email, authMethod: 'password',
+    });
+    await stampSignupProvenance(user.id, ctx);
+    await describeSession(refreshToken, ctx);
+
     successResponse(res, {
       user: {
         id: user.id,
@@ -111,6 +132,15 @@ router.post('/login', async (req, res) => {
     );
 
     if (result.rows.length === 0) {
+      // Recorded separately from a wrong password. The RESPONSE stays
+      // identical - 'Invalid email or password' - so this distinction
+      // never leaks to the caller, but internally the difference between
+      // "guessing addresses" and "attacking one known account" is the
+      // whole signal.
+      await recordLoginEvent(req, {
+        event: 'login', outcome: 'failure', userId: null,
+        email, authMethod: 'password', failureReason: 'no_such_account',
+      });
       return errorResponse(res, 401, 'Invalid email or password');
     }
 
@@ -119,6 +149,10 @@ router.post('/login', async (req, res) => {
     // Check password
     const validPassword = await bcrypt.compare(password, user.password_hash);
     if (!validPassword) {
+      await recordLoginEvent(req, {
+        event: 'login', outcome: 'failure', userId: user.id,
+        email: user.email, authMethod: 'password', failureReason: 'wrong_password',
+      });
       return errorResponse(res, 401, 'Invalid email or password');
     }
 
@@ -132,6 +166,13 @@ router.post('/login', async (req, res) => {
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.id, refreshToken, expiresAt]
     );
+
+    const ctx = await recordLoginEvent(req, {
+      event: 'login', outcome: 'success', userId: user.id,
+      email: user.email, authMethod: 'password',
+    });
+    await describeSession(refreshToken, ctx);
+    await touchLastSeen(user.id);
 
     successResponse(res, {
       user: {
@@ -168,6 +209,18 @@ router.post('/google', async (req, res) => {
   try {
     const { idToken, name, picture } = req.body;
 
+    // A rejected Google sign-in is worth recording - a run of them is what
+    // an attempt to forge tokens looks like from the inside. No email is
+    // attached before the token is verified: until then nothing in the
+    // request is identity, which is the whole lesson of the bypass below.
+    const reject = async (status, message, failureReason, email) => {
+      await recordLoginEvent(req, {
+        event: 'google', outcome: 'failure', userId: null,
+        email: email || null, authMethod: 'google', failureReason,
+      });
+      return errorResponse(res, status, message);
+    };
+
     // ── THE TOKEN IS THE IDENTITY. THE BODY IS NOT. ──────────
     //
     // This endpoint used to take `email` and `sub` from the request body and
@@ -187,7 +240,7 @@ router.post('/google', async (req, res) => {
     // every identity field is taken from the VERIFIED CLAIMS rather than from
     // anything the caller sent.
     if (!idToken) {
-      return errorResponse(res, 401, 'A Google ID token is required');
+      return reject(401, 'A Google ID token is required', 'no_token');
     }
 
     let claims;
@@ -197,30 +250,30 @@ router.post('/google', async (req, res) => {
       );
       claims = await verifyRes.json().catch(() => null);
       if (!verifyRes.ok || !claims || claims.error || claims.error_description) {
-        return errorResponse(res, 401, 'Google rejected this sign-in');
+        return reject(401, 'Google rejected this sign-in', 'token_rejected_by_google');
       }
     } catch (verifyErr) {
       // CLOSED, not open. If we cannot reach Google we do not know who this
       // is, and "we could not check" must never mean "come in".
       console.error('Google token verification failed:', verifyErr.message);
-      return errorResponse(res, 503, 'Could not verify this sign-in with Google');
+      return reject(503, 'Could not verify this sign-in with Google', 'google_unreachable');
     }
 
     // The token must have been minted for one of our own OAuth clients.
     // Without this, an ID token issued to any other Google application would
     // pass - the email in it is genuine, it just was not issued to us.
     if (!GOOGLE_CLIENT_IDS.includes(String(claims.aud))) {
-      return errorResponse(res, 401, 'This sign-in was not issued for Smart Cart');
+      return reject(401, 'This sign-in was not issued for Smart Cart', 'wrong_audience', claims.email);
     }
     // tokeninfo returns these as strings.
     if (String(claims.email_verified) !== 'true') {
-      return errorResponse(res, 401, 'That Google account has no verified email');
+      return reject(401, 'That Google account has no verified email', 'email_unverified', claims.email);
     }
     if (!claims.sub || !claims.email) {
-      return errorResponse(res, 401, 'Incomplete Google sign-in');
+      return reject(401, 'Incomplete Google sign-in', 'incomplete_claims', claims.email);
     }
     if (claims.exp && Number(claims.exp) * 1000 < Date.now()) {
-      return errorResponse(res, 401, 'That sign-in has expired');
+      return reject(401, 'That sign-in has expired', 'token_expired', claims.email);
     }
 
     const email = String(claims.email).toLowerCase();
@@ -233,6 +286,7 @@ router.post('/google', async (req, res) => {
     );
 
     let user;
+    let isNewAccount = false;
     if (existingUser.rows.length > 0) {
       user = existingUser.rows[0];
       // Update Google ID if not set
@@ -251,6 +305,7 @@ router.post('/google', async (req, res) => {
         [name || email.split('@')[0], email, googleId, picture]
       );
       user = result.rows[0];
+      isNewAccount = true;
 
       // Create default settings
       await query(
@@ -269,6 +324,18 @@ router.post('/google', async (req, res) => {
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.id, refreshToken, expiresAt]
     );
+
+    // 'register' when Google created the account, 'google' when it signed
+    // an existing one in - so the portal can say which accounts were BORN
+    // through Google rather than only that they use it.
+    const ctx = await recordLoginEvent(req, {
+      event: isNewAccount ? 'register' : 'google',
+      outcome: 'success', userId: user.id,
+      email: user.email, authMethod: 'google',
+    });
+    if (isNewAccount) await stampSignupProvenance(user.id, ctx);
+    await describeSession(refreshToken, ctx);
+    await touchLastSeen(user.id);
 
     successResponse(res, {
       user: {
@@ -346,6 +413,11 @@ router.post('/refresh', async (req, res) => {
     // so the table does not grow without bound.
     await query('DELETE FROM refresh_tokens WHERE expires_at < now() - interval \'1 day\'');
 
+    // Sign-in records past the retention window go the same way. Riding on
+    // the refresh path means retention actually happens without a
+    // scheduler - every active install reaches here regularly.
+    await pruneExpiredLoginEvents();
+
     // Generate new tokens
     const newAccessToken = generateAccessToken(user.user_id);
     const newRefreshToken = generateRefreshToken(user.user_id);
@@ -356,6 +428,14 @@ router.post('/refresh', async (req, res) => {
       'INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)',
       [user.user_id, newRefreshToken, expiresAt]
     );
+
+    // A refresh is the only event that recurs on its own, so it is the one
+    // that keeps last_seen_at honest for an install nobody signs into again.
+    // The row itself is written only when the client changed - see
+    // recordRefreshIfChanged for why forty-eight a day is worth one.
+    const ctx = await recordRefreshIfChanged(req, user.user_id);
+    await describeSession(newRefreshToken, ctx);
+    await touchLastSeen(user.user_id);
 
     successResponse(res, {
       accessToken: newAccessToken,

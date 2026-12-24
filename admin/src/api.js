@@ -12,6 +12,11 @@
 // ============================================================
 const API = import.meta.env.VITE_API_URL || 'https://smart-cart-api.onrender.com';
 
+// Sent on every request so the server can tell a sign-in from this portal
+// apart from one from the mobile app or a script. Read by
+// src/utils/requestContext.js. No identifier, nothing device-specific.
+const CLIENT_HEADERS = { 'X-Client': 'admin-portal', 'X-App-Platform': 'web' };
+
 const REFRESH_KEY = 'sc_admin_refresh';
 let accessToken = null;
 
@@ -38,7 +43,7 @@ async function parse(res) {
 export async function signIn(email, password) {
   const res = await fetch(`${API}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...CLIENT_HEADERS },
     body: JSON.stringify({ email, password }),
   });
   const body = await parse(res);
@@ -59,7 +64,7 @@ export async function signIn(email, password) {
 export async function signInWithGoogle(idToken) {
   const res = await fetch(`${API}/api/auth/google`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...CLIENT_HEADERS },
     body: JSON.stringify({ idToken }),
   });
   const body = await parse(res);
@@ -74,7 +79,7 @@ async function refresh() {
   if (!token) throw Object.assign(new Error('Signed out'), { status: 401 });
   const res = await fetch(`${API}/api/auth/refresh`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...CLIENT_HEADERS },
     body: JSON.stringify({ refreshToken: token }),
   });
   const body = await parse(res).catch((e) => { signOut(); throw e; });
@@ -90,6 +95,7 @@ export async function call(path, { method = 'GET', body } = {}, retried = false)
   const res = await fetch(`${API}${path}`, {
     method,
     headers: {
+      ...CLIENT_HEADERS,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     },
@@ -166,6 +172,9 @@ export const admin = {
 
   // ── Accounts ─────────────────────────────────────────────
   users: (q) => call(`/api/admin/users${qs({ q })}`),
+  // Everything known about one account: how it authenticates, how it was
+  // created, what has signed into it, and what shares its origin.
+  userDetail: (id) => call(`/api/admin/users/${id}`),
   setRole: (id, role, note) =>
     call(`/api/admin/users/${id}/role`, { method: 'POST', body: { role, note } }),
   revokeSessions: (id) =>

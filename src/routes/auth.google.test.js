@@ -71,6 +71,22 @@ function dbFindsUser(email = 'real@gmail.com') {
   query.mockResolvedValue({ rows: [] });
 }
 
+// A rejected sign-in now writes ONE row - the login_events record of the
+// rejection, which is the point of recording failures at all. So the
+// property these tests protect is no longer "the database was not
+// touched"; it is the narrower and more accurate "no user was looked up,
+// created, or issued a session".
+//
+// Asserting on the table names rather than on the call count keeps the
+// guarantee sharp: if a future change starts reading users on a rejection
+// path, this still fails, which a bare call count would not.
+function expectNoUserAccess() {
+  const touched = query.mock.calls
+    .map(([sql]) => String(sql))
+    .filter((sql) => /\busers\b|\brefresh_tokens\b|\buser_settings\b/i.test(sql));
+  expect(touched).toEqual([]);
+}
+
 beforeEach(() => { jest.clearAllMocks(); });
 afterEach(() => { delete global.fetch; });
 
@@ -79,7 +95,7 @@ describe('no token, no session', () => {
     const r = await post({ email: 'real@gmail.com', sub: '1234567890' });
     expect(r.status).toBe(401);
     expect(r.body.accessToken).toBeUndefined();
-    expect(query).not.toHaveBeenCalled();     // never even looked them up
+    expectNoUserAccess();                     // never even looked them up
   });
 
   test('an empty idToken is not a token', async () => {
@@ -111,7 +127,7 @@ describe('the token has to be ours', () => {
     googleSays(claims({ aud: '999-someoneelse.apps.googleusercontent.com' }));
     const r = await post({ idToken: 'valid-but-not-ours' });
     expect(r.status).toBe(401);
-    expect(query).not.toHaveBeenCalled();
+    expectNoUserAccess();
   });
 
   test('each of our own clients is accepted', async () => {
@@ -133,7 +149,7 @@ describe('a failed check is a closed door', () => {
     googleSays({ error_description: 'Invalid Value' }, false);
     const r = await post({ idToken: 'forged' });
     expect(r.status).toBe(401);
-    expect(query).not.toHaveBeenCalled();
+    expectNoUserAccess();
   });
 
   test('an error body with a 200 is still a rejection', async () => {
@@ -148,7 +164,7 @@ describe('a failed check is a closed door', () => {
     const r = await post({ idToken: 'valid' });
     expect(r.status).toBe(503);
     expect(r.body.accessToken).toBeUndefined();
-    expect(query).not.toHaveBeenCalled();
+    expectNoUserAccess();
   });
 
   test('unparseable JSON from Google is a rejection', async () => {
