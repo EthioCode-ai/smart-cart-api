@@ -139,6 +139,11 @@ export const admin = {
   store: (id) => call(`/api/admin/stores/${id}`),
   updateStore: (id, patch) => call(`/api/admin/stores/${id}`, { method: 'PATCH', body: patch }),
 
+  // ── Contributions ────────────────────────────────────────
+  contributions: (params) => call(`/api/admin/contributions${qs(params)}`),
+  setContributionStatus: (id, status, note) =>
+    call(`/api/admin/contributions/${id}/status`, { method: 'POST', body: { status, note } }),
+
   // ── Markets ──────────────────────────────────────────────
   markets: () => call('/api/admin/markets'),
   marketStores: (lat, lng, miles) => call(`/api/admin/markets/stores${qs({ lat, lng, miles })}`),

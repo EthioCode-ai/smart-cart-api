@@ -21,6 +21,7 @@ import Users from './pages/Users.jsx';
 import Stores from './pages/Stores.jsx';
 import Prices from './pages/Prices.jsx';
 import LayoutEditor from './pages/Layout.jsx';
+import Contributions from './pages/Contributions.jsx';
 
 const NAV = [
   { path: 'dashboard', label: 'Dashboard' },
@@ -29,6 +30,7 @@ const NAV = [
   { path: 'stores', label: 'Stores' },
   { path: 'prices', label: 'Price quarantine' },
   { path: 'layout', label: 'Floor plans' },
+  { path: 'contributions', label: 'Contributions' },
   { path: 'review', label: 'Label review' },
   { path: 'users', label: 'Accounts' },
 ];
@@ -121,6 +123,7 @@ export default function App() {
     stores: Stores,
     prices: Prices,
     layout: LayoutEditor,
+    contributions: Contributions,
     review: Review,
     users: Users,
   }[route.path] || Dashboard;
