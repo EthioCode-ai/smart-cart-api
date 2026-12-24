@@ -1,0 +1,7 @@
+﻿signal,terms,source
+be_disclosed,Bioengineered food|Bioengineered foods|Contains a bioengineered food ingredient|Contains bioengineered food ingredients|Contains bioengineered ingredients,https://www.law.cornell.edu/cfr/text/7/66.102
+derived_disclosed,Derived from bioengineering|Ingredients derived from bioengineering|Contains ingredients derived from bioengineering|Contains a food ingredient derived from bioengineering|Contains food ingredients derived from bioengineering,https://www.ams.usda.gov/rules-regulations/be/consumers
+gmo_claim,Contains GMOs|Produced with genetic engineering|Partially produced with genetic engineering|Contains genetically engineered ingredients,https://www.ams.usda.gov/rules-regulations/be/consumers
+non_gmo_claim,Non GMO|NonGMO|GMO free|Made without GMOs,https://www.nongmoproject.org/butterfly-label/
+verification_mark,Non GMO Project Verified|NonGMO Project Verified,https://www.nongmoproject.org/butterfly-label/
+organic_mark,USDA Organic,https://www.ams.usda.gov/publications/content/can-gmos-be-used-organic-products
