@@ -741,6 +741,23 @@ describe('dragged placements', () => {
     expect(r.aisles[0].bay).toBe('A2|A3');
   });
 
+  // ── Which way the label reads ─────────────────────────────
+  test('a label direction a contributor set survives', () => {
+    const p = normalisePath([{ kind: 'zone', ref: 'deli', labelTurn: 'down' }])[0];
+    expect(p.labelTurn).toBe('down');
+  });
+
+  test('a direction that is not a direction is refused', () => {
+    expect(normalisePath([{ kind: 'zone', ref: 'deli', labelTurn: 'sideways' }])[0].labelTurn)
+      .toBeNull();
+    expect(normalisePath([{ kind: 'zone', ref: 'deli' }])[0].labelTurn).toBeNull();
+  });
+
+  test('nobody turned it means the client picks by box shape', () => {
+    const r = assembleLayout([{ path: [{ kind: 'zone', ref: 'deli', x: 0.9, y: 0.5 }] }]);
+    expect(r.zones[0].labelTurn).toBeNull();
+  });
+
   test('placedCount says how much of the plan a person actually put somewhere', () => {
     const r = assembleLayout([{ path: [at('A1', 0.2, 0.8), aisle('A3'), aisle('A5')] }]);
     expect(r.placedCount).toBe(1);

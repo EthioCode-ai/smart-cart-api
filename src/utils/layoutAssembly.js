@@ -157,6 +157,12 @@ function normalisePath(path) {
         // Bank the size of a kiosk are both departments. Bounded because a
         // piece scaled past the floor is a drawing error, not an observation.
         size: typeof s.size === 'number' && s.size >= 0.5 && s.size <= 3 ? s.size : null,
+        // WHICH WAY THE LABEL READS.
+        // A counter standing against a side wall is 29 points across, so its
+        // name has to run ALONG it - and which end it starts from is the
+        // contributor's call, not a convention we can derive. Cosmetic, but
+        // it is set by hand and so it has to survive, or setting it is a lie.
+        labelTurn: ['up', 'down', 'flat'].includes(s.labelTurn) ? s.labelTurn : null,
         // HOW THIS STORE PAIRS ITS FACES.
         // Odd-even - (1,2), (3,4) - is the convention our chains use, and it
         // is only a convention. A store that numbers its shelving differently
@@ -263,7 +269,7 @@ function assembleLayout(walks, opts) {
         if (pair) identity = pair;
       }
       const key = `${stop.kind}|${identity}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [], points: [], orientations: [], sizes: [], bays: [] });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [], points: [], orientations: [], sizes: [], bays: [], labelTurns: [] });
       if (stop.kind === 'lane') stops.get(key).names.push(stop.ref);
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
@@ -278,6 +284,7 @@ function assembleLayout(walks, opts) {
       if (stop.orientation) e.orientations.push(stop.orientation);
       if (stop.size !== null) e.sizes.push(stop.size);
       if (stop.bay) e.bays.push(stop.bay);
+      if (stop.labelTurn) e.labelTurns.push(stop.labelTurn);
       if (walk.userId) e.users.add(walk.userId);
 
       // A lane (the cross-aisle, Walmart's Action Alley) is a CONNECTOR: it runs
@@ -355,6 +362,9 @@ function assembleLayout(walks, opts) {
       // Null means nobody told us, so the reader falls back to the odd-even
       // convention rather than to a pairing we invented.
       bay: majority(e.bays).value || null,
+      // Null means nobody turned it, so the client picks by box shape rather
+      // than being handed a direction we invented.
+      labelTurn: majority(e.labelTurns).value || null,
       position_index: position,
       side: side.value,
       sideAgreement: Number(side.agreement.toFixed(2)),
