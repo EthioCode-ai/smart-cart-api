@@ -144,7 +144,6 @@ const US_MARKETS = [
   { id: 'mob', name: 'Mobile', state: 'AL', lat: 30.6954, lng: -88.0399, radius: 20 },
   { id: 'mtg', name: 'Montgomery', state: 'AL', lat: 32.3668, lng: -86.3000, radius: 20 },
   { id: 'aug', name: 'Augusta', state: 'GA', lat: 33.4735, lng: -82.0105, radius: 20 },
-  { id: 'fla', name: 'Fayetteville–Springdale', state: 'AR', lat: 36.0822, lng: -94.1719, radius: 20 },
   { id: 'eva', name: 'Evansville', state: 'IN', lat: 37.9716, lng: -87.5711, radius: 20 },
   { id: 'fwa', name: 'Fort Wayne', state: 'IN', lat: 41.0793, lng: -85.1394, radius: 20 },
   { id: 'pea', name: 'Peoria', state: 'IL', lat: 40.6936, lng: -89.5890, radius: 20 },
@@ -155,6 +154,11 @@ const US_MARKETS = [
   { id: 'grb', name: 'Green Bay', state: 'WI', lat: 44.5133, lng: -88.0133, radius: 20 },
   { id: 'top', name: 'Topeka', state: 'KS', lat: 39.0473, lng: -95.6752, radius: 20 },
   { id: 'lin', name: 'Lincoln', state: 'NE', lat: 40.8136, lng: -96.7026, radius: 20 },
+  { id: 'vjo', name: 'Vallejo–Fairfield', state: 'CA', lat: 38.2494, lng: -122.1794, radius: 20 },
+  // Napa sits about 7 miles from the Vallejo-Fairfield centre, so an
+  // 18-mile radius swallowed most of that market's stores and counted
+  // them twice. Napa city is small; 10 keeps it to Napa.
+  { id: 'npa', name: 'Napa', state: 'CA', lat: 38.2975, lng: -122.2869, radius: 10 },
 ];
 
 /** Miles between two points. Good enough at metro scale. */
