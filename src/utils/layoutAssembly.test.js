@@ -714,6 +714,33 @@ describe('dragged placements', () => {
     expect(r.aisles[0].size).toBe(1);
   });
 
+  // ── The store's own pairing ───────────────────────────────
+  // Odd-even is how our chains number shelving and nothing more. A
+  // contributor reading the signs knows better than the convention does, and
+  // their pairing has to survive or the composer is theatre.
+  test('a pairing the contributor entered is kept, not re-derived', () => {
+    const r = assembleLayout([{ path: [
+      { kind: 'aisle', ref: 'A2', bay: 'A2|A3' },
+      { kind: 'aisle', ref: 'A3', bay: 'A2|A3' },
+    ] }]);
+    expect(r.aisles.find((a) => a.aisle_number === 'A2').bay).toBe('A2|A3');
+    expect(r.aisles.find((a) => a.aisle_number === 'A3').bay).toBe('A2|A3');
+  });
+
+  test('no pairing given reports null, so the reader falls back to convention', () => {
+    const r = assembleLayout([{ path: [aisle('A1'), aisle('A3')] }]);
+    expect(r.aisles[0].bay).toBeNull();
+  });
+
+  test('contributors who disagree on the pairing are outvoted, not averaged', () => {
+    const r = assembleLayout([
+      { path: [{ kind: 'aisle', ref: 'A2', bay: 'A2|A3' }], userId: 'u1' },
+      { path: [{ kind: 'aisle', ref: 'A2', bay: 'A2|A3' }], userId: 'u2' },
+      { path: [{ kind: 'aisle', ref: 'A2', bay: 'A1|A2' }], userId: 'u3' },
+    ]);
+    expect(r.aisles[0].bay).toBe('A2|A3');
+  });
+
   test('placedCount says how much of the plan a person actually put somewhere', () => {
     const r = assembleLayout([{ path: [at('A1', 0.2, 0.8), aisle('A3'), aisle('A5')] }]);
     expect(r.placedCount).toBe(1);

@@ -157,6 +157,15 @@ function normalisePath(path) {
         // Bank the size of a kiosk are both departments. Bounded because a
         // piece scaled past the floor is a drawing error, not an observation.
         size: typeof s.size === 'number' && s.size >= 0.5 && s.size <= 3 ? s.size : null,
+        // HOW THIS STORE PAIRS ITS FACES.
+        // Odd-even - (1,2), (3,4) - is the convention our chains use, and it
+        // is only a convention. A store that numbers its shelving differently
+        // pairs differently, and the shopper reading the sign is the one who
+        // knows. Recorded as given so the pairing they entered is the pairing
+        // they see again, instead of being silently re-derived.
+        bay: typeof s.bay === 'string' && s.bay.trim()
+          ? s.bay.trim().toUpperCase()
+          : null,
       };
     });
 }
@@ -254,7 +263,7 @@ function assembleLayout(walks, opts) {
         if (pair) identity = pair;
       }
       const key = `${stop.kind}|${identity}`;
-      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [], points: [], orientations: [], sizes: [] });
+      if (!stops.has(key)) stops.set(key, { kind: stop.kind, ref: identity, fractions: [], sides: [], walls: [], near: [], users: new Set(), ends: { front: [], back: [] }, between: [], connects: [], names: [], points: [], orientations: [], sizes: [], bays: [] });
       if (stop.kind === 'lane') stops.get(key).names.push(stop.ref);
       const e = stops.get(key);
       // A single-stop walk carries no ordering information; score it mid-walk
@@ -268,6 +277,7 @@ function assembleLayout(walks, opts) {
       if (stop.x !== null && stop.y !== null) e.points.push({ x: stop.x, y: stop.y });
       if (stop.orientation) e.orientations.push(stop.orientation);
       if (stop.size !== null) e.sizes.push(stop.size);
+      if (stop.bay) e.bays.push(stop.bay);
       if (walk.userId) e.users.add(walk.userId);
 
       // A lane (the cross-aisle, Walmart's Action Alley) is a CONNECTOR: it runs
@@ -342,6 +352,9 @@ function assembleLayout(walks, opts) {
       // drag the agreed size. Null means nobody resized it, so the client
       // draws the kind's default rather than a number we made up.
       size: e.sizes.length ? Number(median(e.sizes).toFixed(2)) : null,
+      // Null means nobody told us, so the reader falls back to the odd-even
+      // convention rather than to a pairing we invented.
+      bay: majority(e.bays).value || null,
       position_index: position,
       side: side.value,
       sideAgreement: Number(side.agreement.toFixed(2)),

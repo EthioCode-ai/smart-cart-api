@@ -664,6 +664,17 @@ router.get('/:storeId', async (req, res) => {
       });
     }
 
+    // THE PAIRING THIS STORE ACTUALLY USES.
+    // bayOf() applies the odd-even convention our chains follow, which is a
+    // convention and not a measurement. A contributor who reads the signs and
+    // pairs A2|A3 has told us something we did not know, and re-deriving it
+    // from the numbers would throw that away on the next page load.
+    const recordedBay = new Map(
+      (assembled.rows[0]?.aisles || [])
+        .filter((a) => typeof a.bay === 'string' && a.bay)
+        .map((a) => [a.aisle_number, a.bay]),
+    );
+
     const wallFor = (aisleNumber) => {
       const key = String(aisleNumber || '').trim().toUpperCase();
       const inf = inferred[key];
@@ -722,7 +733,7 @@ router.get('/:storeId', async (req, res) => {
           .map((a) => ({
             ...a,
             ...wallFor(a.aisleNumber),
-            bay: bayOf(a.aisleNumber),
+            bay: recordedBay.get(a.aisleNumber) || bayOf(a.aisleNumber),
             // null when nobody has placed it, never a position worked out
             // from the order taps arrived in.
             ...(placementByAisle.get(a.aisleNumber) || { x: null, y: null, orientation: null, size: null, placedBy: 0 }),
