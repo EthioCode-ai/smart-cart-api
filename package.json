@@ -8,7 +8,10 @@
     "dev": "nodemon src/server.js",
     "migrate": "node migrations/run.js",
     "seed": "node seed/seed.js",
-    "test": "jest"
+    "test": "jest",
+    "screen:migrate": "node scripts/apply-sql.js src/db/migrations/2026_12_additive_gmo_screening.sql",
+    "screen:load": "node scripts/load-screening.js --apply",
+    "screen:dry": "node scripts/load-screening.js --dry"
   },
   "keywords": [
     "grocery",

@@ -27,8 +27,14 @@ const { dict, additives, crops, claims, parseCsv } = require('../src/utils/scree
 const { screenLabel } = require('../src/utils/additiveScreen');
 
 const APPLY = process.argv.includes('--apply');
-const TRIAL = process.env.SCREENING_TRIAL_DIR
-  || 'C:/Users/abiys/Downloads/Smart Cart - Product and Aisle Upload/Walmart_Label_Screening';
+// THE PANELS TRAVEL WITH THE REPO.
+// Reading them out of Downloads meant this only ran from one machine, which
+// is exactly the machine the database is currently refusing. The 19 panels
+// are 3 KB of text printed on the outside of every one of those packages, so
+// they live in src/data/screening and the load runs from anywhere the app
+// can reach the database - Render's own shell included.
+const VENDORED_PANELS = path.join(__dirname, '..', 'src', 'data', 'screening', 'trial_walmart_panels.csv');
+const TRIAL_DIR = process.env.SCREENING_TRIAL_DIR || null;
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -73,12 +79,15 @@ async function main() {
   }
 
   // ── 2. Ingredient text from the trial drop ────────────────
-  const trialFile = path.join(TRIAL, 'products.csv');
+  // Prefer the full drop when it is on hand, fall back to the vendored panels.
+  const trialFile = TRIAL_DIR && fs.existsSync(path.join(TRIAL_DIR, 'products.csv'))
+    ? path.join(TRIAL_DIR, 'products.csv')
+    : VENDORED_PANELS;
   let withText = [];
   if (fs.existsSync(trialFile)) {
     const trial = parseCsv(fs.readFileSync(trialFile, 'utf8'));
     withText = trial.filter((p) => (p.ingredients || '').trim());
-    log(`\nTrial drop: ${trial.length} products, ${withText.length} with a panel`);
+    log(`\nPanels from ${path.basename(trialFile)}: ${trial.length} rows, ${withText.length} with a panel`);
     for (const p of withText) {
       if (!APPLY) continue;
       // COALESCE so a panel already in the DB - from Open Food Facts, or from
@@ -94,7 +103,7 @@ async function main() {
     }
     if (APPLY) log(`  ingredient text written for ${withText.length} barcodes`);
   } else {
-    log(`\nTrial drop not found at ${trialFile} - skipping step 2`);
+    log(`\nNo panels found at ${trialFile} - skipping step 2`);
   }
 
   // ── 3. Screen everything we hold a panel for ──────────────
