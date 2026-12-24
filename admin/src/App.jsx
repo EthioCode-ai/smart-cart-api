@@ -17,7 +17,7 @@
 // it at once.
 // ============================================================
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { admin, signIn, signInWithGoogle, signOut, hasSession } from './api.js';
+import { admin, signIn, signInWithGoogle, signOut, hasSession, whoAmI } from './api.js';
 import GoogleButton from './GoogleButton.jsx';
 import { tierOf, AGENCY, PERSONAL } from './tiers.js';
 
@@ -184,7 +184,16 @@ export default function App() {
       setQueue(q);
     } catch (e) {
       if (e.status === 403) {
-        setErr('That account is not staff. Ask an existing admin to grant the role.');
+        // Name the account that was refused. Without it this message is
+        // unactionable: you cannot tell a wrong-account problem from a
+        // missing-role one, and the two have completely different fixes.
+        let who = '';
+        try {
+          const m = await whoAmI();
+          const u = m.user || m.data?.user || m;
+          if (u?.email) who = ` Signed in as ${u.email}.`;
+        } catch { /* the identity lookup is a nicety, not the error */ }
+        setErr(`Not staff.${who} Ask an existing admin to grant the role.`);
         signOut();
         setMe(null);
       } else if (e.status === 401) {

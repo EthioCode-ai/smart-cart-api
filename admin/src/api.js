@@ -103,6 +103,14 @@ export async function call(path, { method = 'GET', body } = {}, retried = false)
   return parse(res);
 }
 
+/**
+ * Who the SERVER thinks this session is. Behind plain `authenticate`, not
+ * requireAdmin, so it still answers when the admin check has just refused -
+ * which is exactly when the question matters. "Not staff" without naming the
+ * account it refused is an error message that cannot be acted on.
+ */
+export const whoAmI = () => call('/api/auth/me');
+
 export const admin = {
   me: () => call('/api/admin/me'),
   stats: () => call('/api/admin/screening/stats'),
