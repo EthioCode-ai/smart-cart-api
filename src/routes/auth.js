@@ -149,35 +149,90 @@ router.post('/login', async (req, res) => {
   }
 });
 
+// Our own OAuth clients. Not secrets - an OAuth client ID is public by
+// design and these are already inside the shipped app bundle - but an ID
+// token is only ours if its `aud` is one of them. Overridable by
+// GOOGLE_CLIENT_IDS so the admin portal's web client can be added without a
+// code change.
+const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS
+  || [
+    '63836852646-g4ijkmsll72ctucdbdkud2jpm2dspku2.apps.googleusercontent.com',
+    '63836852646-nptf5bh269t0fd6pbre11uf8dv7fvia7.apps.googleusercontent.com',
+    '63836852646-p1oocd7dm1eg6uvmgoq9pubslu3us55r.apps.googleusercontent.com',
+  ].join(','))
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
 // ── POST /api/auth/google ───────────────────────────────────
 
 router.post('/google', async (req, res) => {
   try {
-    const { idToken, email, name, picture, sub: googleId } = req.body;
+    const { idToken, name, picture } = req.body;
 
-    if (!email || !googleId) {
-      return errorResponse(res, 400, 'Invalid Google authentication data');
+    // ── THE TOKEN IS THE IDENTITY. THE BODY IS NOT. ──────────
+    //
+    // This endpoint used to take `email` and `sub` from the request body and
+    // treat `idToken` as OPTIONAL - `if (idToken) { ...verify... }` - so a
+    // request carrying no token at all skipped verification entirely and was
+    // issued a session for whatever email it named. Worse, the verification
+    // it did run caught its own failure, logged it, and FELL THROUGH to
+    // issuing tokens anyway.
+    //
+    // Demonstrated against the live API: POSTing {email, sub} with no token
+    // returned a valid access token and a year-long refresh token for an
+    // existing account. Any email in the database, including an admin, by
+    // anyone who could guess the address.
+    //
+    // So: a token is required, it is verified against Google, failure is
+    // fatal rather than logged, the audience must be one of OUR clients, and
+    // every identity field is taken from the VERIFIED CLAIMS rather than from
+    // anything the caller sent.
+    if (!idToken) {
+      return errorResponse(res, 401, 'A Google ID token is required');
     }
 
-    // Verify Google ID token
-    if (idToken) {
-      try {
-        const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${idToken}`;
-        const verifyRes = await fetch(verifyUrl);
-        const tokenData = await verifyRes.json();
-        if (tokenData.email !== email) {
-          return errorResponse(res, 401, 'Google token email mismatch');
-        }
-      } catch (verifyErr) {
-        console.error('Google token verification failed:', verifyErr.message);
+    let claims;
+    try {
+      const verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+      );
+      claims = await verifyRes.json().catch(() => null);
+      if (!verifyRes.ok || !claims || claims.error || claims.error_description) {
+        return errorResponse(res, 401, 'Google rejected this sign-in');
       }
+    } catch (verifyErr) {
+      // CLOSED, not open. If we cannot reach Google we do not know who this
+      // is, and "we could not check" must never mean "come in".
+      console.error('Google token verification failed:', verifyErr.message);
+      return errorResponse(res, 503, 'Could not verify this sign-in with Google');
     }
+
+    // The token must have been minted for one of our own OAuth clients.
+    // Without this, an ID token issued to any other Google application would
+    // pass - the email in it is genuine, it just was not issued to us.
+    if (!GOOGLE_CLIENT_IDS.includes(String(claims.aud))) {
+      return errorResponse(res, 401, 'This sign-in was not issued for Smart Cart');
+    }
+    // tokeninfo returns these as strings.
+    if (String(claims.email_verified) !== 'true') {
+      return errorResponse(res, 401, 'That Google account has no verified email');
+    }
+    if (!claims.sub || !claims.email) {
+      return errorResponse(res, 401, 'Incomplete Google sign-in');
+    }
+    if (claims.exp && Number(claims.exp) * 1000 < Date.now()) {
+      return errorResponse(res, 401, 'That sign-in has expired');
+    }
+
+    const email = String(claims.email).toLowerCase();
+    const googleId = String(claims.sub);
 
     const existingUser = await query(
-      'SELECT id, name, email, avatar_url, default_store_id FROM users WHERE google_id = $1 OR email = $2',
-      [googleId, email.toLowerCase()]
+      `SELECT id, name, email, avatar_url, google_id, default_store_id
+         FROM users WHERE google_id = $1 OR email = $2`,
+      [googleId, email]
     );
 
+    let user;
     if (existingUser.rows.length > 0) {
       user = existingUser.rows[0];
       // Update Google ID if not set
@@ -193,7 +248,7 @@ router.post('/google', async (req, res) => {
         `INSERT INTO users (name, email, google_id, avatar_url)
          VALUES ($1, $2, $3, $4)
          RETURNING id, name, email, avatar_url`,
-        [name, email.toLowerCase(), googleId, picture]
+        [name || email.split('@')[0], email, googleId, picture]
       );
       user = result.rows[0];
 
