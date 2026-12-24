@@ -20,3 +20,6 @@ Thumbs.db
 
 # Test output
 coverage/
+
+# Vercel CLI project link. Machine-local, never committed.
+.vercel
