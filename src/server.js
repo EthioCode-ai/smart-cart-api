@@ -160,25 +160,52 @@ app.use((err, req, res, next) => {
 
 // ── Start Server ────────────────────────────────────────────
 
-app.listen(PORT, () => {
-  console.log(`
+// ONLY WHEN THIS FILE IS THE ENTRY POINT.
+//
+// Requiring src/server.js used to bind a port and start three background
+// workers as a side effect. That made the module impossible to require -
+// so /health, the error handler and the mounting of every route had to be
+// tested through hand-built replicas or not at all - and it meant any
+// future test or one-off script that required it would quietly start the
+// SCA and VEPI workers against whatever DATABASE_URL was in scope.
+//
+// Safe because this file IS the entry point everywhere it runs:
+// package.json has "main": "src/server.js", "start": "node src/server.js"
+// and "dev": "nodemon src/server.js" - nodemon spawns node on the same
+// file - and there is no Procfile, render.yaml or Dockerfile overriding
+// it. Nothing in src/ or scripts/ requires it.
+//
+// startServer is exported too, so a test that DOES want a live server can
+// ask for one explicitly rather than getting one by importing.
+function startServer(port = PORT) {
+  return app.listen(port, () => {
+    console.log(`
   ╔══════════════════════════════════════╗
   ║   Smart Cart API v2.0               ║
-  ║   Running on port ${PORT}              ║
+  ║   Running on port ${port}              ║
   ║   Environment: ${process.env.NODE_ENV || 'development'}      ║
   ╚══════════════════════════════════════╝
-  `);
-  // drive_time_cache: deletes rows >30 min old, every 5 min. unref'd so
-  // it never blocks shutdown. Lost-on-restart is fine — cache isn't authoritative.
-  startDriveTimeCleanup();
-  // SCA worker: sweeps products with category='grocery' (default) into the
-  // real taxonomy. Idempotent - re-runs on the next interval if anything
-  // fails. Backfill of existing rows happens naturally as the worker runs.
-  startCategorizationWorker();
-  // VEPI worker: vision fingerprints products with image_url that don't
-  // have product_intel yet. Same idempotency pattern as SCA. Skips quietly
-  // when the column doesn't exist (pre-migration safe).
-  startVisionIntelWorker();
-});
+    `);
+    // drive_time_cache: deletes rows >30 min old, every 5 min. unref'd so
+    // it never blocks shutdown. Lost-on-restart is fine — cache isn't authoritative.
+    startDriveTimeCleanup();
+    // SCA worker: sweeps products with category='grocery' (default) into the
+    // real taxonomy. Idempotent - re-runs on the next interval if anything
+    // fails. Backfill of existing rows happens naturally as the worker runs.
+    startCategorizationWorker();
+    // VEPI worker: vision fingerprints products with image_url that don't
+    // have product_intel yet. Same idempotency pattern as SCA. Skips quietly
+    // when the column doesn't exist (pre-migration safe).
+    startVisionIntelWorker();
+  });
+}
 
+if (require.main === module) {
+  startServer();
+}
+
+// app stays the default export so existing `require('../server')` callers
+// and supertest-style usage are unaffected.
 module.exports = app;
+module.exports.app = app;
+module.exports.startServer = startServer;
