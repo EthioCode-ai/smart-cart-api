@@ -86,6 +86,8 @@ describe('every user-facing query that reads products filters age-restricted row
       'the price fallback name-matches the catalogue'],
     ['routes/storeLayouts.js', 'JOIN products p', 3,
       'the layout read and the walk route each infer walls from stock, and the walk route resolves the basket itself'],
+    ['services/screeningService.js', 'FROM products', 2,
+      'the per-product screening read, and the EXISTS that keeps a restricted row\u2019s additive findings from leaking through the join'],
   ];
 
   test.each(CASES)('%s has %s guards', (file, _needle, expected) => {

@@ -8,6 +8,8 @@ const { optionalAuth, authenticate } = require('../middleware/auth');
 const { writeMarketPrice } = require('../services/marketPriceWriter');
 const { formatScopeSql } = require('../utils/marketScope');
 const { headNounForms } = require('../utils/ingredientMatch');
+const screeningService = require('../services/screeningService');
+const { tierAlerts } = require('../utils/additiveScreen');
 const { validatePriceWrite } = require('../utils/priceValidator');
 const { awardPoints, POINT_VALUES } = require('../services/pointsService');
 const fraudDetector = require('../services/fraudDetector');
@@ -384,8 +386,52 @@ router.post('/lookup', optionalAuth, async (req, res) => {
 
     if (cached.rows.length > 0) {
       const row = cached.rows[0];
+
+      // ── What the label screening found ──────────────────────
+      // On the product page the shopper came looking, so agency-action
+      // findings are shown whether or not their alerts are switched on - an
+      // FDA reassessment is a fact about the additive, not a preference.
+      // Personal-need findings appear only for the needs they opted into,
+      // because someone without phenylketonuria does not want aspartame
+      // called out at them. Neutral entries are counted and never listed as
+      // findings: "inventory is neutral. Exclude from health alerts."
+      let additives = [];
+      let neutralCount = 0;
+      try {
+        const settings = await screeningService.settingsFor(req.user?.id || null);
+        const f = await query(
+          `SELECT pa.matched_alias, pa.screen, pa.review,
+                  a.id, a.name, a.role, a.note, a.source
+             FROM product_additives pa
+             JOIN additives a ON a.id = pa.additive_id
+            WHERE pa.barcode = $1
+            ORDER BY a.name`,
+          [cleanBarcode],
+        );
+        neutralCount = f.rows.filter((x) => x.screen === 'inventory').length;
+        additives = f.rows
+          .filter((x) => tierAlerts(x.screen, { additiveAlerts: true, needs: settings.needs }))
+          .map((x) => ({
+            additiveId: x.id,
+            name: x.name,
+            matched: x.matched_alias,
+            screen: x.screen,
+            role: x.role || null,
+            note: x.note || null,
+            source: x.source,
+            review: x.review,
+          }));
+      } catch (scrErr) {
+        console.error('[screening] product detail failed (non-fatal):', scrErr.message);
+      }
+
       return successResponse(res, {
         product: {
+          additives,
+          // Tracked, deliberately not flagged. Shown as a plain count so the
+          // page can be honest that the panel was read without implying a
+          // problem.
+          neutralAdditiveCount: neutralCount,
           name: row.name,
           brand: row.brand,
           category: row.category,
@@ -393,6 +439,16 @@ router.post('/lookup', optionalAuth, async (req, res) => {
           barcode: row.barcode,
           imageUrl: row.image_url,
           ingredients: row.ingredients || null,
+          // ── Label screening ────────────────────────────────
+          // 'read' or 'unread', stated rather than inferred from an empty
+          // findings list. The app draws a different thing for each.
+          screenStatus: row.additive_screen_status || 'unread',
+          ingredientsText: row.ingredients_text || null,
+          ingredientsSource: row.ingredients_source || null,
+          // Sourcing information, never a safety finding. USDA keeps the two
+          // apart and so does this.
+          gmoStatus: row.gmo_status || 'unknown',
+          gmoSourceClues: row.gmo_source_clues || [],
           allergens: row.allergens || [],
           dietaryTags: row.dietary_tags || [],
           confidence: priceConfidence,

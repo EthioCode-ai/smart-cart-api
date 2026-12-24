@@ -5,6 +5,11 @@
 
 const express = require('express');
 const { query, successResponse, errorResponse } = require('../models/db');
+const { PERSONAL_TIERS } = require('../utils/additiveScreen');
+
+// Only the dictionary's own personal-need tiers can be opted into. An
+// unrecognised value would sit in the column forever matching nothing.
+const VALID_NEEDS = PERSONAL_TIERS;
 const { authenticate } = require('../middleware/auth');
 
 const router = express.Router();
@@ -78,6 +83,18 @@ router.get('/', async (req, res) => {
       settings: {
         dietaryRestrictions: settings.dietary_restrictions || [],
         allergens: settings.allergens || [],
+        // ── Label screening ──────────────────────────────────
+        // Both default FALSE. An alert about what is in somebody's food is
+        // not something to switch on for them.
+        additiveAlerts: settings.additive_alerts === true,
+        // The personal-need tiers this person opted into. Separate from the
+        // main switch because someone with phenylketonuria wants aspartame
+        // flagged and nobody else does.
+        additiveNeeds: settings.additive_needs || [],
+        // Worded as a preference wherever it surfaces: USDA treats a
+        // bioengineering disclosure as sourcing information, not a safety
+        // finding, so this must never be grouped with the additive alerts.
+        gmoAlerts: settings.gmo_alerts === true,
         createdAt: settings.created_at,
         updatedAt: settings.updated_at,
       },
@@ -107,17 +124,36 @@ router.get('/', async (req, res) => {
 
 router.put('/', async (req, res) => {
   try {
-    const { dietaryRestrictions, allergens } = req.body;
+    const { dietaryRestrictions, allergens, additiveAlerts, additiveNeeds, gmoAlerts } = req.body;
+
+    // COALESCE on every screening field. This endpoint is called by the
+    // dietary/allergen section of Settings, which does not know the screening
+    // fields exist - sending them as $4..$6 unconditionally would reset
+    // somebody's alerts to off every time they edited their allergen list,
+    // and silently turning an alert OFF is the worst direction for this
+    // feature to fail in.
+    const needs = Array.isArray(additiveNeeds)
+      ? additiveNeeds.filter((n) => VALID_NEEDS.includes(n))
+      : null;
 
     const result = await query(
-      `INSERT INTO user_settings (user_id, dietary_restrictions, allergens)
-       VALUES ($1, $2, $3)
+      `INSERT INTO user_settings
+         (user_id, dietary_restrictions, allergens, additive_alerts, additive_needs, gmo_alerts)
+       VALUES ($1, $2, $3, COALESCE($4, FALSE), COALESCE($5, '{}'), COALESCE($6, FALSE))
        ON CONFLICT (user_id) DO UPDATE SET
          dietary_restrictions = $2,
          allergens = $3,
+         additive_alerts = COALESCE($4, user_settings.additive_alerts),
+         additive_needs  = COALESCE($5, user_settings.additive_needs),
+         gmo_alerts      = COALESCE($6, user_settings.gmo_alerts),
          updated_at = NOW()
        RETURNING *`,
-      [req.user.id, dietaryRestrictions, allergens]
+      [
+        req.user.id, dietaryRestrictions, allergens,
+        typeof additiveAlerts === 'boolean' ? additiveAlerts : null,
+        needs,
+        typeof gmoAlerts === 'boolean' ? gmoAlerts : null,
+      ]
     );
 
     const settings = result.rows[0];
@@ -126,6 +162,9 @@ router.put('/', async (req, res) => {
       settings: {
         dietaryRestrictions: settings.dietary_restrictions || [],
         allergens: settings.allergens || [],
+        additiveAlerts: settings.additive_alerts === true,
+        additiveNeeds: settings.additive_needs || [],
+        gmoAlerts: settings.gmo_alerts === true,
         updatedAt: settings.updated_at,
       },
     });
@@ -661,6 +700,77 @@ router.post('/family-links/share-list', async (req, res) => {
   } catch (error) {
     console.error('Share list with family error:', error);
     errorResponse(res, 500, 'Failed to share list');
+  }
+});
+
+
+// ── GET /api/settings/screening ─────────────────────────────
+// What this person asked to be told about, plus the tiers available to opt
+// into, so the app does not have to hold its own copy of the dictionary's
+// vocabulary and drift from it.
+router.get('/screening', async (req, res) => {
+  try {
+    const r = await query(
+      'SELECT additive_alerts, additive_needs, gmo_alerts FROM user_settings WHERE user_id = $1',
+      [req.user.id],
+    );
+    const s = r.rows[0] || {};
+    successResponse(res, {
+      additiveAlerts: s.additive_alerts === true,
+      additiveNeeds: s.additive_needs || [],
+      gmoAlerts: s.gmo_alerts === true,
+      availableNeeds: VALID_NEEDS,
+    });
+  } catch (error) {
+    console.error('Get screening settings error:', error);
+    errorResponse(res, 500, 'Failed to fetch screening settings');
+  }
+});
+
+// ── PUT /api/settings/screening ─────────────────────────────
+// Its own endpoint so the screening section can be saved without sending the
+// allergen list back, and vice versa. Every field is optional and an absent
+// field is left alone - never defaulted to off.
+router.put('/screening', async (req, res) => {
+  try {
+    const { additiveAlerts, additiveNeeds, gmoAlerts } = req.body;
+
+    if (additiveNeeds !== undefined) {
+      if (!Array.isArray(additiveNeeds)) {
+        return errorResponse(res, 400, 'additiveNeeds must be an array');
+      }
+      const bad = additiveNeeds.filter((n) => !VALID_NEEDS.includes(n));
+      if (bad.length) {
+        return errorResponse(res, 400, `Unknown need(s): ${bad.join(', ')}. Valid: ${VALID_NEEDS.join(', ')}`);
+      }
+    }
+
+    const r = await query(
+      `INSERT INTO user_settings (user_id, additive_alerts, additive_needs, gmo_alerts)
+       VALUES ($1, COALESCE($2, FALSE), COALESCE($3, '{}'), COALESCE($4, FALSE))
+       ON CONFLICT (user_id) DO UPDATE SET
+         additive_alerts = COALESCE($2, user_settings.additive_alerts),
+         additive_needs  = COALESCE($3, user_settings.additive_needs),
+         gmo_alerts      = COALESCE($4, user_settings.gmo_alerts),
+         updated_at = NOW()
+       RETURNING additive_alerts, additive_needs, gmo_alerts`,
+      [
+        req.user.id,
+        typeof additiveAlerts === 'boolean' ? additiveAlerts : null,
+        additiveNeeds === undefined ? null : additiveNeeds,
+        typeof gmoAlerts === 'boolean' ? gmoAlerts : null,
+      ],
+    );
+    const s = r.rows[0];
+    successResponse(res, {
+      additiveAlerts: s.additive_alerts === true,
+      additiveNeeds: s.additive_needs || [],
+      gmoAlerts: s.gmo_alerts === true,
+      availableNeeds: VALID_NEEDS,
+    });
+  } catch (error) {
+    console.error('Update screening settings error:', error);
+    errorResponse(res, 500, 'Failed to update screening settings');
   }
 });
 

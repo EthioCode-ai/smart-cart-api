@@ -8,6 +8,7 @@ const { query, successResponse, errorResponse } = require('../models/db');
 const { authenticate } = require('../middleware/auth');
 const { generateShareCode } = require('../utils/helpers');
 const allergenOverrideService = require('../services/allergenOverrideService');
+const screeningService = require('../services/screeningService');
 const { listItemSelect, mapListItem, attachResolvedProducts } = require('../utils/listItems');
 const { cleanListTitle } = require('../utils/listTitle');
 const { routeOrder } = require('../utils/routeOrder');
@@ -186,6 +187,31 @@ router.get('/:id', async (req, res) => {
       i.aisleLocated = walkById.get(i.id)?.aisleLocated ?? false;
     }
 
+    // ── SCREENING, PER ITEM ───────────────────────────────────
+    // One query for the whole list rather than one per item. `screenStatus`
+    // rides along on every item whether or not it has a finding, because an
+    // unread label has to be shown as unread - 1326 of 1361 products have
+    // never had a panel read, and if that looked the same as "read, nothing
+    // found" then switching the alerts on would be worse than leaving them
+    // off. Non-fatal: a screening failure must not cost somebody their list.
+    try {
+      const settings = await screeningService.settingsFor(req.user.id);
+      const map = await screeningService.screenBarcodes(
+        items.map((i) => i.barcode).filter(Boolean),
+        settings,
+      );
+      for (const i of items) {
+        const r = i.barcode ? map.get(i.barcode) : null;
+        i.screening = r
+          ? { ...r, alert: screeningService.hasAlert(r) }
+          // An item added by hand has no barcode, so there is no label to
+          // have read. Saying "unread" would imply one exists.
+          : { screenStatus: 'no_barcode', additives: [], allergens: [], gmo: null, alert: false };
+      }
+    } catch (screenErr) {
+      console.error('[screening] list screen failed (non-fatal):', screenErr.message);
+    }
+
     // Calculate totals
     const totalCost = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
     const checkedCount = items.filter(item => item.checked).length;
@@ -343,6 +369,13 @@ router.post('/:id/items', async (req, res) => {
 
     const item = result.rows[0];
 
+    let screening = null;
+    try {
+      screening = await screeningService.alertForBarcode(item.barcode, req.user.id);
+    } catch (screenErr) {
+      console.error('[screening] alert failed (non-fatal):', screenErr.message);
+    }
+
     successResponse(res, {
       item: {
         id: item.id,
@@ -363,6 +396,16 @@ router.post('/:id/items', async (req, res) => {
         addedBy: item.added_by,
         createdAt: item.created_at,
       },
+      // ── WHAT IS IN IT ──────────────────────────────────────
+      // Returned WITH the add rather than checked before it. The shopper
+      // asked to be told, not to be stopped: the item goes on the list and
+      // the finding comes back alongside it. Blocking the add would make a
+      // watchlist entry into a veto, and the dictionary is explicit that a
+      // hit is label wording to review and not a finding of harm.
+      //
+      // Never fatal. A screening failure must not cost somebody the item
+      // they just added.
+      screening,
     }, 201);
   } catch (error) {
     console.error('Add item error:', error);
