@@ -147,6 +147,10 @@ export const admin = {
   // ── Markets ──────────────────────────────────────────────
   markets: () => call('/api/admin/markets'),
   marketStores: (lat, lng, miles) => call(`/api/admin/markets/stores${qs({ lat, lng, miles })}`),
+  // Read-only: asks Google what is there, writes nothing.
+  discover: (lat, lng, miles) => call(`/api/admin/markets/discover${qs({ lat, lng, miles })}`),
+  importPlaces: (places, note) =>
+    call('/api/admin/markets/import', { method: 'POST', body: { places, note } }),
 
   // ── Floor plans ──────────────────────────────────────────
   layout: (storeId) => call(`/api/admin/layout/${storeId}`),

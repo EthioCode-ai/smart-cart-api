@@ -276,3 +276,11 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 
 .livestats .dimline b { color: var(--faint); }
 .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
   margin-right: 6px; vertical-align: baseline; }
+
+/* Discovery bar. The cost of looking is stated, and the fact that looking
+   writes nothing is stated next to the button that does. */
+.discover-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  padding: 11px 14px; margin-bottom: 14px; font-size: 13px; }
+.discover-bar em { font-size: 11px; font-style: normal; flex-basis: 100%; }
+.warn-t { color: var(--warn); }

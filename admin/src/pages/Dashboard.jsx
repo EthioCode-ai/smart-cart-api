@@ -62,7 +62,7 @@ function loadMaps() {
   return mapsPromise;
 }
 
-function StoreMap({ centre, miles, stores }) {
+function StoreMap({ centre, miles, stores, found }) {
   const box = useRef(null);
   const map = useRef(null);
   const drawn = useRef([]);
@@ -130,7 +130,25 @@ function StoreMap({ centre, miles, stores }) {
       { lat: centre.lat - span, lng: centre.lng - span * 1.3 },
       { lat: centre.lat + span, lng: centre.lng + span * 1.3 },
     ));
-  }, [state, centre, miles, stores]);
+    // Places Google knows about that we do not hold. Hollow, so they can
+    // never be mistaken for a store we have data on.
+    for (const f of (found || []).filter((x) => !x.known)) {
+      drawn.current.push(new g.Marker({
+        map: map.current,
+        position: { lat: f.lat, lng: f.lng },
+        title: `${f.name}\n${f.address || ''}\nFound on Google — not in our catalogue`,
+        icon: {
+          path: g.SymbolPath.CIRCLE,
+          scale: 5,
+          fillColor: '#0f1115',
+          fillOpacity: 0.2,
+          strokeColor: '#e8b64c',
+          strokeWeight: 1.5,
+        },
+        zIndex: 1,
+      }));
+    }
+  }, [state, centre, miles, stores, found]);
 
   if (state === 'nokey') {
     return (
@@ -164,6 +182,10 @@ export default function Dashboard() {
   const [work, setWork] = useState(null);
   const [screening, setScreening] = useState(null);
   const [err, setErr] = useState(null);
+  const [found, setFound] = useState(null);
+  const [finding, setFinding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [ok, setOk] = useState(null);
 
   useEffect(() => {
     Promise.all([admin.markets(), admin.worklists(), admin.stats()])
@@ -172,11 +194,7 @@ export default function Dashboard() {
         setWork(w);
         setScreening(sc);
         const first = m.markets[0];
-        if (first) {
-          setMarketId(first.id);
-          // Open wide enough to contain the market we are pointed at.
-          setMiles(Math.min(50, Math.max(10, first.spreadMiles + 5)));
-        }
+        if (first) { setMarketId(first.id); setMiles(first.radius || 25); }
       })
       .catch((e) => setErr(e.message));
   }, []);
@@ -188,10 +206,38 @@ export default function Dashboard() {
 
   const load = useCallback(() => {
     if (!market) return;
-    admin.marketStores(market.centre.lat, market.centre.lng, miles)
+    admin.marketStores(market.lat, market.lng, miles)
       .then(setData).catch((e) => setErr(e.message));
   }, [market, miles]);
   useEffect(() => { load(); }, [load]);
+
+  // ── Find the stores that are actually there ───────────────
+  // Runs on picking a market, because that is the question being asked. It
+  // is READ-ONLY: Google is asked what is there and nothing is written. The
+  // cache-on-look behaviour is exactly how 161 of our 164 stores arrived.
+  const discover = useCallback(() => {
+    if (!market) return;
+    setFinding(true); setErr(null); setFound(null);
+    admin.discover(market.lat, market.lng, Math.min(miles, 31))
+      .then(setFound)
+      .catch((e) => setErr(e.message))
+      .finally(() => setFinding(false));
+  }, [market, miles]);
+
+  // Only on a market change, not on every nudge of the radius slider - each
+  // run is three billable Places calls.
+  useEffect(() => { setFound(null); if (market) discover(); }, [marketId]);  // eslint-disable-line
+
+  const importNew = async () => {
+    const list = (found?.found || []).filter((f) => !f.known);
+    if (!list.length) return;
+    setImporting(true); setErr(null); setOk(null);
+    try {
+      const r = await admin.importPlaces(list, `imported from ${market.name}`);
+      setOk(`${r.added} stores added to the catalogue.`);
+      load(); discover();
+    } catch (e) { setErr(e.message); } finally { setImporting(false); }
+  };
 
   const area = Math.round(Math.PI * miles * miles);
   const sum = data?.summary;
@@ -207,11 +253,18 @@ export default function Dashboard() {
         <label className="market-pick">
           <span>Select market</span>
           <select value={marketId || ''} onChange={(e) => setMarketId(e.target.value)}>
-            {markets?.markets.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name} — {m.stores} stores, {m.priced} priced
-              </option>
-            ))}
+            <optgroup label="Where we have stores">
+              {markets?.markets.filter((m) => m.stores > 0).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}, {m.state} — {m.stores} stores, {m.priced} priced
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Everywhere else">
+              {markets?.markets.filter((m) => m.stores === 0).map((m) => (
+                <option key={m.id} value={m.id}>{m.name}, {m.state}</option>
+              ))}
+            </optgroup>
           </select>
         </label>
 
@@ -227,6 +280,40 @@ export default function Dashboard() {
           <b>{area.toLocaleString()} mi²</b>
           <em>prices are shared inside this zone</em>
         </div>
+      </div>
+
+      {ok && <div className="msg ok">{ok}</div>}
+
+      {/* ── What Google says is actually there ──────────── */}
+      <div className="discover-bar">
+        {finding && <span className="dim">Looking up {market?.name}…</span>}
+        {!finding && found && (
+          <>
+            <span>
+              Google finds <strong>{found.found.length}</strong> grocery and department
+              stores within {found.searchedMiles} miles ·{' '}
+              <strong>{found.knownCount}</strong> we already hold ·{' '}
+              <strong className={found.newCount ? 'warn-t' : ''}>{found.newCount}</strong> we
+              do not
+            </span>
+            {found.newCount > 0 && (
+              <button className="btn primary" disabled={importing} onClick={importNew}>
+                {importing ? 'Adding…' : `Add ${found.newCount} to the catalogue`}
+              </button>
+            )}
+            <button className="btn" disabled={finding} onClick={discover}>Look again</button>
+          </>
+        )}
+        {!finding && !found && (
+          <>
+            <span className="dim">Nothing looked up yet for this market.</span>
+            <button className="btn" onClick={discover}>Find stores here</button>
+          </>
+        )}
+        <em className="dim">
+          Looking is read-only — nothing is added until you press the button.
+          {miles > 31 && ' Google caps a search at 31 miles, so the lookup used 31.'}
+        </em>
       </div>
 
       {/* ── Map ─────────────────────────────────────────── */}
@@ -245,7 +332,12 @@ export default function Dashboard() {
 
         <div className="map-wrap">
           {market && (
-            <StoreMap centre={market.centre} miles={miles} stores={data?.stores || []} />
+            <StoreMap
+              centre={{ lat: market.lat, lng: market.lng }}
+              miles={miles}
+              stores={data?.stores || []}
+              found={found?.found}
+            />
           )}
 
           <div className="legend">
@@ -265,6 +357,10 @@ export default function Dashboard() {
             <div className="legend-row">
               <i style={{ background: '#e6e8ec', opacity: 0.35 }} />
               <span>name and address only</span>
+            </div>
+            <div className="legend-row">
+              <i style={{ background: 'transparent', border: '1.5px solid #e8b64c' }} />
+              <span>on Google, not ours</span>
             </div>
           </div>
 
