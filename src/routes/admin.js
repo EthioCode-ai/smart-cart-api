@@ -155,7 +155,7 @@ router.get('/me', async (req, res) => {
 // about the catalogue.
 router.get('/screening/stats', async (_req, res) => {
   try {
-    const [products, findings, tiers] = await Promise.all([
+    const [products, findings, tiers, split] = await Promise.all([
       query(`SELECT additive_screen_status AS k, count(*)::int AS n
                FROM products GROUP BY 1`),
       query(`SELECT review AS k, count(*)::int AS n
@@ -164,11 +164,21 @@ router.get('/screening/stats', async (_req, res) => {
                FROM product_additives pa
               WHERE pa.review = 'pending'
               GROUP BY 1 ORDER BY 2 DESC`),
+      // Split, because "57 pending" reads as 57 decisions and 44 of them are
+      // neutral entries that will never alert and need no decision at all.
+      query(`SELECT
+               count(*) FILTER (WHERE screen <> 'inventory')::int AS actionable,
+               count(*) FILTER (WHERE screen =  'inventory')::int AS neutral
+               FROM product_additives WHERE review = 'pending'`),
     ]);
     const asMap = (rows) => Object.fromEntries(rows.map((r) => [r.k, r.n]));
     successResponse(res, {
       products: asMap(products.rows),
       findings: asMap(findings.rows),
+      pending: {
+        actionable: split.rows[0]?.actionable ?? 0,
+        neutral: split.rows[0]?.neutral ?? 0,
+      },
       pendingByTier: asMap(tiers.rows),
     });
   } catch (error) {
@@ -190,6 +200,14 @@ router.get('/screening/queue', async (req, res) => {
     const tier = typeof req.query.tier === 'string' && req.query.tier.trim()
       ? req.query.tier.trim() : null;
     const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
+    // NEUTRAL-ONLY PRODUCTS ARE NOT A QUEUE.
+    // 20 products have pending findings but only 5 have one that could ever
+    // reach a shopper; the other 15 carry nothing but `inventory` entries,
+    // which never alert and so present no decision. Showing them would be 15
+    // cards with both buttons greyed out, and a reviewer learning to scroll
+    // past most of the queue is a reviewer who will scroll past a real one.
+    // They are still reachable with ?includeNeutral=1.
+    const includeNeutral = req.query.includeNeutral === '1';
 
     const r = await query(
       `SELECT pa.id, pa.barcode, pa.additive_id, pa.matched_alias, pa.screen,
@@ -207,8 +225,14 @@ router.get('/screening/queue', async (req, res) => {
         WHERE pa.review = $1
           AND ($2::text IS NULL OR pa.screen = $2)
           AND p.is_age_restricted = FALSE
+          AND ($3 OR EXISTS (
+            SELECT 1 FROM product_additives x
+             WHERE x.barcode = pa.barcode
+               AND x.review = $1
+               AND x.screen <> 'inventory'
+          ))
         ORDER BY p.name, a.name`,
-      [review, tier],
+      [review, tier, includeNeutral],
     );
 
     // One entry per package, its findings nested.
@@ -253,6 +277,7 @@ router.get('/screening/queue', async (req, res) => {
     successResponse(res, {
       review,
       tier,
+      includeNeutral,
       productCount: byProduct.size,
       findingCount: r.rows.length,
       products,

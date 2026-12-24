@@ -1,0 +1,95 @@
+// admin/src/api.js
+// ============================================================
+// Talking to the Smart Cart API as a member of staff.
+//
+// WHERE THE TOKENS LIVE, AND WHY.
+// The access token is held in memory only. The refresh token goes in
+// sessionStorage, so a page reload survives but closing the tab signs you
+// out. Not localStorage: the refresh token is good for a year, and this
+// portal can promote prices into the moat and overrule findings about what
+// is in people's food. A year-long credential sitting in localStorage is one
+// cross-site script away from being somebody else's.
+// ============================================================
+const API = import.meta.env.VITE_API_URL || 'https://smart-cart-api.onrender.com';
+
+const REFRESH_KEY = 'sc_admin_refresh';
+let accessToken = null;
+
+export const hasSession = () => !!sessionStorage.getItem(REFRESH_KEY);
+export const getRefresh = () => sessionStorage.getItem(REFRESH_KEY);
+
+export function signOut() {
+  accessToken = null;
+  sessionStorage.removeItem(REFRESH_KEY);
+}
+
+async function parse(res) {
+  const text = await res.text();
+  let body = {};
+  try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text }; }
+  if (!res.ok) {
+    const err = new Error(body.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+export async function signIn(email, password) {
+  const res = await fetch(`${API}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const body = await parse(res);
+  const data = body.data || body;
+  accessToken = data.accessToken;
+  if (data.refreshToken) sessionStorage.setItem(REFRESH_KEY, data.refreshToken);
+  return data;
+}
+
+async function refresh() {
+  const token = getRefresh();
+  if (!token) throw Object.assign(new Error('Signed out'), { status: 401 });
+  const res = await fetch(`${API}/api/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: token }),
+  });
+  const body = await parse(res).catch((e) => { signOut(); throw e; });
+  const data = body.data || body;
+  accessToken = data.accessToken;
+  if (data.refreshToken) sessionStorage.setItem(REFRESH_KEY, data.refreshToken);
+  return accessToken;
+}
+
+/** One request, retried once after a refresh if the access token has aged out. */
+export async function call(path, { method = 'GET', body } = {}, retried = false) {
+  if (!accessToken && hasSession() && !retried) await refresh();
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+
+  if (res.status === 401 && !retried && hasSession()) {
+    await refresh();
+    return call(path, { method, body }, true);
+  }
+  return parse(res);
+}
+
+export const admin = {
+  me: () => call('/api/admin/me'),
+  stats: () => call('/api/admin/screening/stats'),
+  queue: (review = 'pending', tier = null) =>
+    call(`/api/admin/screening/queue?review=${encodeURIComponent(review)}`
+      + (tier ? `&tier=${encodeURIComponent(tier)}` : '')),
+  review: (ids, decision, note) =>
+    call('/api/admin/screening/review', { method: 'POST', body: { ids, decision, note } }),
+  savePanel: (barcode, panel) =>
+    call('/api/admin/screening/panel', { method: 'POST', body: { barcode, panel } }),
+};
