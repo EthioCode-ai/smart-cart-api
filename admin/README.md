@@ -62,23 +62,28 @@ and subject from the verified claims — nothing the caller sends is read. (That
 endpoint previously treated the token as optional and read the identity out of
 the request body; see `src/routes/auth.google.test.js`.)
 
-### Setting up the OAuth client — one-time
+### The OAuth client — reusing the app's
 
-1. Google Cloud Console → **APIs & Services → Credentials**
-2. **Create credentials → OAuth client ID → Web application**
-3. **Authorised JavaScript origins**: `https://smart-cart-admin-pi.vercel.app`
-   (add `http://localhost:5173` too if you want `npm run dev` to work)
-4. Copy the client ID, then:
-   - Vercel → this project → Environment Variables →
-     `VITE_GOOGLE_CLIENT_ID` = the new client ID
-   - Render → the API → `GOOGLE_CLIENT_IDS` = the three existing client IDs
-     plus this new one, comma-separated. The backend defaults to the three
-     mobile ones, so this variable only needs setting once the web client
-     exists.
-5. Redeploy both.
+**No new client is needed.** The mobile app already has a Web application
+client (`src/config/index.js` → `OAUTH_WEB_CLIENT_ID`), and the API already
+accepts its audience, so Render needs no change:
 
-Until step 4 is done the portal says so rather than showing a button that
-cannot work.
+    63836852646-nptf5bh269t0fd6pbre11uf8dv7fvia7.apps.googleusercontent.com
+
+`VITE_GOOGLE_CLIENT_ID` is set to it on Vercel.
+
+**One step remains, and only the account owner can do it.** Google Identity
+Services refuses to render a button on an origin the client does not list, so
+in Google Cloud Console → **APIs & Services → Credentials** → that Web client →
+**Authorised JavaScript origins**, add:
+
+    https://smart-cart-admin-pi.vercel.app
+
+Add `http://localhost:5173` as well if `npm run dev` should work.
+
+Until that origin is added, the button will fail to initialise and Google logs
+`origin_mismatch` in the browser console. Nothing on our side can substitute
+for it — the check is Google's and it is keyed to the origin.
 
 ## Account roles
 
