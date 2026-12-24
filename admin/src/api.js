@@ -111,8 +111,37 @@ export async function call(path, { method = 'GET', body } = {}, retried = false)
  */
 export const whoAmI = () => call('/api/auth/me');
 
+const qs = (o) => {
+  const u = new URLSearchParams();
+  Object.entries(o || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') u.set(k, v);
+  });
+  const s = u.toString();
+  return s ? `?${s}` : '';
+};
+
 export const admin = {
   me: () => call('/api/admin/me'),
+
+  // ── Catalogue ────────────────────────────────────────────
+  catalogue: (params) => call(`/api/admin/catalogue${qs(params)}`),
+  worklists: () => call('/api/admin/catalogue/worklists'),
+  product: (barcode) => call(`/api/admin/catalogue/${encodeURIComponent(barcode)}`),
+  updateProduct: (barcode, patch) =>
+    call(`/api/admin/catalogue/${encodeURIComponent(barcode)}`, { method: 'PATCH', body: patch }),
+  ageRestrict: (barcodes, restricted, note) =>
+    call('/api/admin/catalogue/age-restrict', {
+      method: 'POST', body: { barcodes, restricted, note },
+    }),
+
+  // ── Accounts ─────────────────────────────────────────────
+  users: (q) => call(`/api/admin/users${qs({ q })}`),
+  setRole: (id, role, note) =>
+    call(`/api/admin/users/${id}/role`, { method: 'POST', body: { role, note } }),
+  revokeSessions: (id) =>
+    call(`/api/admin/users/${id}/revoke-sessions`, { method: 'POST', body: {} }),
+  auditTrail: (limit = 50) => call(`/api/admin/users/audit/recent${qs({ limit })}`),
+
   stats: () => call('/api/admin/screening/stats'),
   queue: (review = 'pending', tier = null) =>
     call(`/api/admin/screening/queue?review=${encodeURIComponent(review)}`

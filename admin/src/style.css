@@ -97,3 +97,79 @@ a { color: var(--accent); }
 .or { display: flex; align-items: center; gap: 10px; color: var(--faint);
   font-size: 12px; margin: 0 0 14px; }
 .or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+/* ── Console shell ─────────────────────────────────────────
+   A sidebar rather than tabs: this grows to a dozen sections and a tab row
+   that wraps is a tab row nobody scans. */
+.shell { display: flex; min-height: 100vh; }
+.side { width: 196px; flex: 0 0 196px; background: var(--panel);
+  border-right: 1px solid var(--line); padding: 18px 12px; display: flex;
+  flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; }
+.brand { font-weight: 650; font-size: 14px; padding: 0 10px 16px; line-height: 1.3; }
+.brand span { display: block; color: var(--faint); font-weight: 400; font-size: 11.5px;
+  letter-spacing: .4px; text-transform: uppercase; }
+.nav { display: block; width: 100%; text-align: left; background: none; border: 0;
+  color: var(--dim); padding: 8px 10px; border-radius: 7px; font-size: 13.5px; }
+.nav:hover { background: var(--panel-2); color: var(--text); }
+.nav.on { background: var(--accent); color: #0b1220; font-weight: 650; }
+.side-foot { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 8px; }
+.main { flex: 1; padding: 22px 26px 80px; max-width: 1240px; min-width: 0; }
+.page-h { font-size: 15px; font-weight: 600; margin: 4px 0 14px; }
+.page-h .dim { font-weight: 400; }
+.dim { color: var(--faint); }
+.mono-sm { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: var(--faint); }
+
+/* ── Worklist tiles ──────────────────────────────────────── */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  gap: 10px; margin-bottom: 26px; }
+.tile { text-align: left; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 9px; padding: 13px 15px; color: var(--text); }
+.tile:hover:not(:disabled) { border-color: var(--accent); }
+.tile:disabled { cursor: default; }
+.tile b { display: block; font-size: 23px; font-weight: 650; line-height: 1.15; }
+.tile span { display: block; font-size: 12.5px; color: var(--dim); margin-top: 2px; }
+.tile em { display: block; font-size: 11px; color: var(--faint); font-style: normal; margin-top: 3px; }
+.tile-work b { color: var(--warn); }
+.tile-plain b { color: var(--text); font-size: 19px; }
+.tile-dim b { color: var(--faint); }
+
+/* ── Grid ────────────────────────────────────────────────── */
+.grid { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 18px; }
+.grid th { text-align: left; color: var(--faint); font-weight: 500; font-size: 11.5px;
+  text-transform: uppercase; letter-spacing: .4px; padding: 7px 9px;
+  border-bottom: 1px solid var(--line); }
+.grid td { padding: 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.grid tr.picked { background: rgba(106,169,255,.07); }
+.grid tbody tr:hover { background: var(--panel); }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.linklike { background: none; border: 0; color: var(--accent); padding: 0; font-size: 13px;
+  text-align: left; }
+.linklike:hover { text-decoration: underline; }
+.pill { display: inline-block; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--dim); margin-right: 4px; }
+.pill.bad { border-color: var(--bad); color: var(--bad); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.ok-t { color: var(--ok); }
+.search { background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+  border-radius: 7px; padding: 6px 11px; font-size: 13px; min-width: 240px; }
+.pager { display: flex; align-items: center; gap: 14px; }
+.bulk { display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
+  padding: 10px 13px; margin-bottom: 14px; font-size: 13px; }
+.bulk em { color: var(--faint); font-size: 11.5px; font-style: normal; }
+
+/* ── Edit drawer ─────────────────────────────────────────── */
+.drawer-back { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50; }
+.drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 430px; max-width: 94vw;
+  background: var(--panel); border-left: 1px solid var(--line); padding: 18px 20px;
+  overflow: auto; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 12px; }
+.drawer h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .4px;
+  color: var(--faint); margin: 18px 0 6px; font-weight: 500; }
+.field { display: block; margin-top: 10px; }
+.field span { display: block; font-size: 11.5px; color: var(--dim); margin-bottom: 3px; }
+.field input[type=text], .field input:not([type]) { width: 100%; background: var(--panel-2);
+  border: 1px solid var(--line); color: var(--text); border-radius: 7px;
+  padding: 7px 10px; font-size: 13px; }
