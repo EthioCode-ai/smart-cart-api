@@ -116,8 +116,42 @@ const verifyRefreshToken = (token) => {
   }
 };
 
+/**
+ * Staff only.
+ *
+ * WHY THE ROLE IS READ FROM THE DATABASE AND NOT THE TOKEN.
+ * Putting it in the JWT would be faster and wrong: a token issued before a
+ * revocation keeps working until it expires, and these endpoints approve
+ * corrections to store layouts and overrule findings about what is in
+ * somebody's food. Revoking admin has to take effect on the next request, not
+ * in thirty minutes. One indexed lookup is the right price for that.
+ *
+ * Must always be mounted AFTER authenticate, which is what puts req.user there.
+ */
+const requireAdmin = async (req, res, next) => {
+  try {
+    if (!req.user?.id) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    const r = await query('SELECT role FROM users WHERE id = $1', [req.user.id]);
+    if (r.rows[0]?.role !== 'admin') {
+      // Deliberately says nothing about what is behind it, and nothing about
+      // whether the account exists.
+      return res.status(403).json({ error: 'Not authorised' });
+    }
+    req.user.role = 'admin';
+    return next();
+  } catch (error) {
+    console.error('requireAdmin error:', error);
+    // A failed role lookup is a CLOSED door. Falling open here would hand the
+    // portal to everybody the moment the database hiccuped.
+    return res.status(503).json({ error: 'Could not verify authorisation' });
+  }
+};
+
 module.exports = {
   authenticate,
+  requireAdmin,
   optionalAuth,
   generateAccessToken,
   generateRefreshToken,

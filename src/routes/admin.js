@@ -1,18 +1,34 @@
 // src/routes/admin.js
 // ============================================================
-// Admin endpoints — pre-launch operator tools
+// ADMIN ENDPOINTS - operator tools, staff only.
 //
-// Auth: `authenticate` middleware only. Pre-launch this is fine because
-// Avi is the sole operator and the only authenticated user. Before adding
-// more users, GATE this with an `is_admin` column or role check.
+// AUTH, AND THE HOLE THIS CLOSES.
+// This file used to carry the note: "Auth: `authenticate` middleware only.
+// Pre-launch this is fine because Avi is the sole operator and the only
+// authenticated user. Before adding more users, GATE this with an `is_admin`
+// column or role check."
+//
+// There are now 12 accounts. So every one of them could reach the price
+// quarantine: list it, promote a held price into market_prices, delete a
+// pending write. That is the moat's write path, and the note predicted
+// exactly how it would come undone.
+//
+// requireAdmin is mounted router-wide below, ahead of every route, and it
+// reads the role from the DATABASE on each request rather than trusting a
+// token - so revoking admin takes effect on the next call rather than
+// whenever a token happens to expire.
 // ============================================================
 
 const express = require('express');
 const { query, successResponse, errorResponse } = require('../models/db');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requireAdmin } = require('../middleware/auth');
 const { promotePending } = require('../services/marketPriceWriter');
 
 const router = express.Router();
+
+// EVERY route in this file, no exceptions. Mounted router-wide on purpose:
+// a per-route gate is one a later route forgets.
+router.use(authenticate, requireAdmin);
 
 // ── GET /api/admin/pending-prices ───────────────────────────
 // List quarantined market_prices writes, newest first.
@@ -20,7 +36,7 @@ const router = express.Router();
 //   limit  (default 100, max 500)
 //   offset (default 0)
 //   reason (optional: 'low_confidence' | 'awaiting_corroboration')
-router.get('/pending-prices', authenticate, async (req, res) => {
+router.get('/pending-prices', async (req, res) => {
   try {
     const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
     const offset = parseInt(req.query.offset, 10) || 0;
@@ -89,7 +105,7 @@ router.get('/pending-prices', authenticate, async (req, res) => {
 // ── POST /api/admin/pending-prices/:id/promote ──────────────
 // Manually approve a quarantined row, moving it into market_prices.
 // Bypasses validator; recorded in market_prices_history as 'admin_override'.
-router.post('/pending-prices/:id/promote', authenticate, async (req, res) => {
+router.post('/pending-prices/:id/promote', async (req, res) => {
   try {
     const result = await promotePending(req.params.id);
     if (!result.promoted) {
@@ -105,7 +121,7 @@ router.post('/pending-prices/:id/promote', authenticate, async (req, res) => {
 // ── DELETE /api/admin/pending-prices/:id ────────────────────
 // Reject a quarantined row outright (e.g. operator confirmed it's a bad scan).
 // Hard delete; history table is for promoted/accepted writes only.
-router.delete('/pending-prices/:id', authenticate, async (req, res) => {
+router.delete('/pending-prices/:id', async (req, res) => {
   try {
     const result = await query(
       `DELETE FROM market_prices_pending WHERE id = $1 RETURNING id`,
@@ -118,6 +134,210 @@ router.delete('/pending-prices/:id', authenticate, async (req, res) => {
   } catch (err) {
     console.error('Admin reject error:', err.message);
     errorResponse(res, 500, 'Failed to reject pending price');
+  }
+});
+
+// ── GET /api/admin/me ───────────────────────────────────────
+// The portal calls this first. Reaching it at all proves the role.
+router.get('/me', async (req, res) => {
+  try {
+    const r = await query('SELECT id, name, email, role FROM users WHERE id = $1', [req.user.id]);
+    successResponse(res, { admin: r.rows[0] });
+  } catch (error) {
+    console.error('Admin me error:', error);
+    errorResponse(res, 500, 'Failed to load admin');
+  }
+});
+
+// ── GET /api/admin/screening/stats ──────────────────────────
+// Deliberately plain counts. Nothing here is a score, and the unread figure
+// is reported as prominently as the findings because it is the larger truth
+// about the catalogue.
+router.get('/screening/stats', async (_req, res) => {
+  try {
+    const [products, findings, tiers] = await Promise.all([
+      query(`SELECT additive_screen_status AS k, count(*)::int AS n
+               FROM products GROUP BY 1`),
+      query(`SELECT review AS k, count(*)::int AS n
+               FROM product_additives GROUP BY 1`),
+      query(`SELECT pa.screen AS k, count(*)::int AS n
+               FROM product_additives pa
+              WHERE pa.review = 'pending'
+              GROUP BY 1 ORDER BY 2 DESC`),
+    ]);
+    const asMap = (rows) => Object.fromEntries(rows.map((r) => [r.k, r.n]));
+    successResponse(res, {
+      products: asMap(products.rows),
+      findings: asMap(findings.rows),
+      pendingByTier: asMap(tiers.rows),
+    });
+  } catch (error) {
+    console.error('Admin stats error:', error);
+    errorResponse(res, 500, 'Failed to load stats');
+  }
+});
+
+// ── GET /api/admin/screening/queue ──────────────────────────
+// Grouped by PRODUCT, not by finding. A reviewer holds one package and checks
+// everything on it; a flat list of findings would make them pick the same
+// package up five times.
+//
+// `tier` filters to one screen value; `review` defaults to pending.
+router.get('/screening/queue', async (req, res) => {
+  try {
+    const review = ['pending', 'confirmed', 'rejected'].includes(req.query.review)
+      ? req.query.review : 'pending';
+    const tier = typeof req.query.tier === 'string' && req.query.tier.trim()
+      ? req.query.tier.trim() : null;
+    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
+
+    const r = await query(
+      `SELECT pa.id, pa.barcode, pa.additive_id, pa.matched_alias, pa.screen,
+              pa.review, pa.reviewer_note, pa.reviewed_at,
+              a.name AS additive_name, a.role AS additive_role, a.note AS additive_note,
+              a.source, a.terms,
+              p.name AS product_name, p.brand, p.image_url,
+              p.ingredients_text, p.ingredients_source, p.additive_screen_status,
+              p.gmo_status, p.gmo_source_clues,
+              u.email AS reviewer_email
+         FROM product_additives pa
+         JOIN additives a ON a.id = pa.additive_id
+         JOIN products p  ON p.barcode = pa.barcode
+         LEFT JOIN users u ON u.id = pa.reviewed_by
+        WHERE pa.review = $1
+          AND ($2::text IS NULL OR pa.screen = $2)
+          AND p.is_age_restricted = FALSE
+        ORDER BY p.name, a.name`,
+      [review, tier],
+    );
+
+    // One entry per package, its findings nested.
+    const byProduct = new Map();
+    for (const row of r.rows) {
+      if (!byProduct.has(row.barcode)) {
+        byProduct.set(row.barcode, {
+          barcode: row.barcode,
+          name: row.product_name,
+          brand: row.brand,
+          imageUrl: row.image_url,
+          // The exact text the match came from. Without it the reviewer is
+          // confirming our word for it rather than reviewing anything.
+          panel: row.ingredients_text,
+          panelSource: row.ingredients_source,
+          screenStatus: row.additive_screen_status,
+          gmoStatus: row.gmo_status,
+          gmoSourceClues: row.gmo_source_clues || [],
+          findings: [],
+        });
+      }
+      byProduct.get(row.barcode).findings.push({
+        id: row.id,
+        additiveId: row.additive_id,
+        name: row.additive_name,
+        matched: row.matched_alias,
+        screen: row.screen,
+        role: row.additive_role,
+        note: row.additive_note,
+        source: row.source,
+        // Every alias we would have matched, so a reviewer can see why this
+        // one hit and spot a near miss the text should have caught.
+        aliases: String(row.terms || '').split('|').filter(Boolean),
+        review: row.review,
+        reviewerNote: row.reviewer_note,
+        reviewedAt: row.reviewed_at,
+        reviewerEmail: row.reviewer_email,
+      });
+    }
+
+    const products = [...byProduct.values()].slice(0, limit);
+    successResponse(res, {
+      review,
+      tier,
+      productCount: byProduct.size,
+      findingCount: r.rows.length,
+      products,
+    });
+  } catch (error) {
+    console.error('Admin queue error:', error);
+    errorResponse(res, 500, 'Failed to load the review queue');
+  }
+});
+
+// ── POST /api/admin/screening/review ────────────────────────
+// Confirm or reject findings. Takes a LIST, because a reviewer holding one
+// package settles everything on it in one go.
+//
+// A rejection does not delete the row. The finding stays with its decision
+// and the reviewer's name on it, so a later question about why the app stopped
+// mentioning Red 40 in a product has an answer.
+router.post('/screening/review', async (req, res) => {
+  try {
+    const { ids, decision, note } = req.body || {};
+
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return errorResponse(res, 400, 'ids must be a non-empty array');
+    }
+    if (ids.length > 200) {
+      return errorResponse(res, 400, 'Too many ids in one call (max 200)');
+    }
+    if (!['confirmed', 'rejected', 'pending'].includes(decision)) {
+      return errorResponse(res, 400, 'decision must be confirmed, rejected or pending');
+    }
+
+    const r = await query(
+      `UPDATE product_additives
+          SET review = $2,
+              reviewed_by = $3,
+              reviewed_at = now(),
+              reviewer_note = $4
+        WHERE id = ANY($1::uuid[])
+        RETURNING id, barcode, additive_id, review`,
+      [ids, decision, req.user.id, typeof note === 'string' && note.trim() ? note.trim() : null],
+    );
+
+    successResponse(res, { updated: r.rowCount, findings: r.rows });
+  } catch (error) {
+    console.error('Admin review error:', error);
+    errorResponse(res, 500, 'Failed to record the review');
+  }
+});
+
+// ── POST /api/admin/screening/panel ─────────────────────────
+// Correct the panel text itself. The README is clear that prior text is
+// provisional and has to be checked against the package - so a reviewer who
+// finds the text wrong must be able to fix it, and re-screening then happens
+// against what the package actually says.
+//
+// Does NOT re-run the screener here. Re-screening changes findings a reviewer
+// may have already settled, so it is a deliberate second step rather than a
+// side effect of fixing a typo.
+router.post('/screening/panel', async (req, res) => {
+  try {
+    const { barcode, panel, note } = req.body || {};
+    if (typeof barcode !== 'string' || !barcode.trim()) {
+      return errorResponse(res, 400, 'barcode is required');
+    }
+    if (typeof panel !== 'string' || !panel.trim()) {
+      return errorResponse(res, 400, 'panel text is required');
+    }
+
+    const r = await query(
+      `UPDATE products
+          SET ingredients_text = $2,
+              ingredients_source = 'admin_verified',
+              ingredients_read_at = now(),
+              panel_reviewed_by = $3,
+              panel_reviewed_at = now()
+        WHERE barcode = $1 AND is_age_restricted = FALSE
+        RETURNING barcode, ingredients_text, ingredients_source`,
+      [barcode.trim(), panel.trim(), req.user.id],
+    );
+    if (r.rowCount === 0) return errorResponse(res, 404, 'Product not found');
+
+    successResponse(res, { product: r.rows[0], note: note || null });
+  } catch (error) {
+    console.error('Admin panel error:', error);
+    errorResponse(res, 500, 'Failed to update the panel');
   }
 });
 
