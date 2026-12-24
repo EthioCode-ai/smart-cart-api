@@ -220,3 +220,59 @@ a { color: var(--accent); }
 .tray-item:hover { border-color: var(--accent); color: var(--text); }
 kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px;
   padding: 0 4px; font-size: 10.5px; font-family: ui-monospace, monospace; margin: 0 2px; }
+
+/* ── Market bar ────────────────────────────────────────────
+   Market, radius, coverage. The radius is the same quantity that decides who
+   a price is shared with, so the area it covers is spelled out beside it
+   rather than left as a number of miles to picture. */
+.market-bar { display: flex; gap: 18px; align-items: flex-end; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 14px; }
+.market-pick { flex: 1 1 260px; }
+.market-pick span, .market-radius span { display: block; font-size: 11.5px;
+  color: var(--dim); margin-bottom: 5px; }
+.market-pick select { width: 100%; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; font-size: 13px; }
+.market-radius { flex: 1 1 280px; }
+.market-radius input[type=range] { width: 100%; accent-color: var(--accent); }
+.market-radius .ends { display: flex; justify-content: space-between; }
+.market-radius em { font-size: 10.5px; color: var(--faint); font-style: normal; }
+.coverage { text-align: right; min-width: 150px; }
+.coverage span { display: block; font-size: 11px; color: var(--faint); }
+.coverage b { display: block; font-size: 20px; font-weight: 650; }
+.coverage em { display: block; font-size: 10.5px; color: var(--faint); font-style: normal; }
+
+/* ── Map card ──────────────────────────────────────────── */
+.map-card { background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px 16px; margin-bottom: 22px; }
+.map-head { display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap; margin-bottom: 11px; }
+.map-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.map-head p { margin: 2px 0 0; font-size: 12px; }
+.map-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.map-wrap { position: relative; }
+.map { width: 100%; height: 440px; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--line); }
+.map-placeholder { height: 240px; border: 1px dashed var(--line); border-radius: 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 24px; gap: 8px; color: var(--dim); }
+.map-placeholder p { margin: 0; font-size: 12.5px; max-width: 460px; line-height: 1.6; }
+.map-placeholder code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+
+.legend, .livestats { position: absolute; top: 12px; background: rgba(15,17,21,.9);
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  backdrop-filter: blur(4px); font-size: 11.5px; max-height: 400px; overflow: auto; }
+.legend { left: 12px; min-width: 164px; }
+.livestats { right: 12px; min-width: 140px; }
+.legend h5, .livestats h5 { margin: 0 0 6px; font-size: 10px; text-transform: uppercase;
+  letter-spacing: .5px; color: var(--faint); font-weight: 600; }
+.legend h5:not(:first-child) { margin-top: 11px; }
+.legend-row { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+.legend-row i { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.legend-row span { flex: 1; color: var(--dim); text-transform: capitalize; }
+.legend-row b { color: var(--text); font-weight: 600; }
+.livestats div { margin-bottom: 3px; color: var(--dim); }
+.livestats b { color: var(--text); font-size: 13px; }
+.livestats .dimline b { color: var(--faint); }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  margin-right: 6px; vertical-align: baseline; }

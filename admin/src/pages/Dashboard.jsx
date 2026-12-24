@@ -1,0 +1,334 @@
+// admin/src/pages/Dashboard.jsx
+// ============================================================
+// THE MARKET VIEW.
+//
+// Pick a market, set a radius, see every store we know about in it, coloured
+// by brand and sized by how much we actually know.
+//
+// WHY THE RADIUS IS NOT DECORATION. Prices are regionalised: a scan is shared
+// with everyone inside the zone and nobody outside it. The miles on this
+// slider are the same quantity that decides who sees a price, which is why
+// the coverage area is spelled out in square miles beside it.
+//
+// WHY MARKETS ARE A DROPDOWN AND NOT A MAP YOU PAN. 161 of our 164 stores
+// arrived as Google Places cache rows from wherever the app happened to be
+// opened, and panning a map that fetches from Google would mint more of
+// them. Discovery is a deliberate button, never a side effect of looking.
+//
+// THE MAP IS OPTIONAL. Without a browser Maps key the page still works —
+// the store table, the counts and the coverage are all server data. A
+// dashboard that goes blank because a third-party script did not load is a
+// dashboard that cannot be trusted when it matters.
+// ============================================================
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { admin } from '../api.js';
+import { go } from '../router.js';
+
+const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY || '';
+
+// Brand colours, so a glance at the map reads as "that cluster is Walmart"
+// rather than needing the legend every time.
+const CHAIN_COLOUR = {
+  walmart: '#0071ce',
+  target: '#cc0000',
+  whole_foods_market: '#00674b',
+  trader_joes: '#d8352a',
+  safeway: '#e01a2b',
+  aldi: '#00447c',
+  costco: '#005daa',
+  harps_food_stores: '#e2231a',
+  sprouts_farmers_market: '#6aa84f',
+  grocery_outlet: '#f7931e',
+  kroger: '#0f4d92',
+  tom_thumb: '#d6001c',
+  publix: '#2e7d32',
+};
+const OTHER = '#8a94a6';
+const colourFor = (chain) => CHAIN_COLOUR[chain] || OTHER;
+const pretty = (c) => (c || 'other').replace(/_/g, ' ');
+
+let mapsPromise = null;
+function loadMaps() {
+  if (window.google?.maps) return Promise.resolve();
+  if (mapsPromise) return mapsPromise;
+  mapsPromise = new Promise((res, rej) => {
+    const el = document.createElement('script');
+    el.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}&v=weekly`;
+    el.async = true;
+    el.onload = res;
+    el.onerror = () => rej(new Error('Google Maps did not load'));
+    document.head.appendChild(el);
+  });
+  return mapsPromise;
+}
+
+function StoreMap({ centre, miles, stores }) {
+  const box = useRef(null);
+  const map = useRef(null);
+  const drawn = useRef([]);
+  const [state, setState] = useState(MAPS_KEY ? 'loading' : 'nokey');
+
+  useEffect(() => {
+    if (!MAPS_KEY) return;
+    loadMaps()
+      .then(() => {
+        if (!box.current) return;
+        map.current = new window.google.maps.Map(box.current, {
+          center: centre,
+          zoom: 10,
+          mapTypeControl: false,
+          streetViewControl: false,
+          // A staff tool read at a glance: fewer labels, more contrast.
+          styles: [
+            { featureType: 'poi', stylers: [{ visibility: 'off' }] },
+            { featureType: 'transit', stylers: [{ visibility: 'off' }] },
+          ],
+        });
+        setState('ready');
+      })
+      .catch(() => setState('failed'));
+  }, []);                                            // eslint-disable-line
+
+  useEffect(() => {
+    if (state !== 'ready' || !map.current) return;
+    drawn.current.forEach((o) => o.setMap(null));
+    drawn.current = [];
+
+    const g = window.google.maps;
+    map.current.setCenter(centre);
+
+    // The zone itself, drawn: the radius is a real boundary, not a filter.
+    drawn.current.push(new g.Circle({
+      map: map.current,
+      center: centre,
+      radius: miles * 1609.34,
+      strokeColor: '#6aa9ff', strokeOpacity: 0.5, strokeWeight: 1,
+      fillColor: '#6aa9ff', fillOpacity: 0.05,
+    }));
+
+    for (const s of stores) {
+      const known = s.prices > 0 || s.aisles > 0;
+      drawn.current.push(new g.Marker({
+        map: map.current,
+        position: { lat: s.lat, lng: s.lng },
+        title: `${s.name}\n${s.address}\n${s.prices} prices · ${s.aisles} aisles`,
+        icon: {
+          path: g.SymbolPath.CIRCLE,
+          // Size carries how much we know; colour carries the brand. A store
+          // we know nothing about must not look like one we have mapped.
+          scale: known ? 7 : 4,
+          fillColor: colourFor(s.chain),
+          fillOpacity: known ? 0.95 : 0.35,
+          strokeColor: '#0f1115',
+          strokeWeight: known ? 1.5 : 0.5,
+        },
+      }));
+    }
+
+    const span = miles / 69;
+    map.current.fitBounds(new g.LatLngBounds(
+      { lat: centre.lat - span, lng: centre.lng - span * 1.3 },
+      { lat: centre.lat + span, lng: centre.lng + span * 1.3 },
+    ));
+  }, [state, centre, miles, stores]);
+
+  if (state === 'nokey') {
+    return (
+      <div className="map-placeholder">
+        <strong>No map key set.</strong>
+        <p>
+          Set <code>VITE_GOOGLE_MAPS_KEY</code> on Vercel to a browser key with the Maps
+          JavaScript API enabled and this site as an allowed referrer. Everything else on
+          this page is server data and works without it.
+        </p>
+      </div>
+    );
+  }
+  if (state === 'failed') {
+    return (
+      <div className="map-placeholder">
+        <strong>Google Maps did not load.</strong>
+        <p>Usually the key is missing the Maps JavaScript API, or this origin is not an
+          allowed referrer. The browser console will say which.</p>
+      </div>
+    );
+  }
+  return <div ref={box} className="map" />;
+}
+
+export default function Dashboard() {
+  const [markets, setMarkets] = useState(null);
+  const [marketId, setMarketId] = useState(null);
+  const [miles, setMiles] = useState(25);
+  const [data, setData] = useState(null);
+  const [work, setWork] = useState(null);
+  const [screening, setScreening] = useState(null);
+  const [err, setErr] = useState(null);
+
+  useEffect(() => {
+    Promise.all([admin.markets(), admin.worklists(), admin.stats()])
+      .then(([m, w, sc]) => {
+        setMarkets(m);
+        setWork(w);
+        setScreening(sc);
+        const first = m.markets[0];
+        if (first) {
+          setMarketId(first.id);
+          // Open wide enough to contain the market we are pointed at.
+          setMiles(Math.min(50, Math.max(10, first.spreadMiles + 5)));
+        }
+      })
+      .catch((e) => setErr(e.message));
+  }, []);
+
+  const market = useMemo(
+    () => markets?.markets.find((m) => m.id === marketId) || null,
+    [markets, marketId],
+  );
+
+  const load = useCallback(() => {
+    if (!market) return;
+    admin.marketStores(market.centre.lat, market.centre.lng, miles)
+      .then(setData).catch((e) => setErr(e.message));
+  }, [market, miles]);
+  useEffect(() => { load(); }, [load]);
+
+  const area = Math.round(Math.PI * miles * miles);
+  const sum = data?.summary;
+  const chains = useMemo(() => Object.entries(sum?.byChain || {})
+    .sort((a, b) => b[1] - a[1]), [sum]);
+
+  if (err) return <div className="msg err">{err}</div>;
+
+  return (
+    <>
+      {/* ── Market controls ─────────────────────────────── */}
+      <div className="market-bar">
+        <label className="market-pick">
+          <span>Select market</span>
+          <select value={marketId || ''} onChange={(e) => setMarketId(e.target.value)}>
+            {markets?.markets.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} — {m.stores} stores, {m.priced} priced
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="market-radius">
+          <span>Service radius: <strong>{miles} miles</strong></span>
+          <input type="range" min="5" max="60" step="1"
+            value={miles} onChange={(e) => setMiles(Number(e.target.value))} />
+          <div className="ends"><em>5 miles</em><em>60 miles</em></div>
+        </label>
+
+        <div className="coverage">
+          <span>Coverage area</span>
+          <b>{area.toLocaleString()} mi²</b>
+          <em>prices are shared inside this zone</em>
+        </div>
+      </div>
+
+      {/* ── Map ─────────────────────────────────────────── */}
+      <div className="map-card">
+        <div className="map-head">
+          <div>
+            <h3>Store coverage</h3>
+            <p className="dim">Every store we hold in this market, by brand</p>
+          </div>
+          <div className="map-pills">
+            <span className="pill">{sum?.total ?? '—'} in radius</span>
+            <span className="pill warn">{sum?.priced ?? '—'} priced</span>
+            <span className="pill">{sum?.mapped ?? '—'} mapped</span>
+          </div>
+        </div>
+
+        <div className="map-wrap">
+          {market && (
+            <StoreMap centre={market.centre} miles={miles} stores={data?.stores || []} />
+          )}
+
+          <div className="legend">
+            <h5>Brands</h5>
+            {chains.slice(0, 10).map(([c, n]) => (
+              <div key={c} className="legend-row">
+                <i style={{ background: colourFor(c) }} />
+                <span>{pretty(c)}</span><b>{n}</b>
+              </div>
+            ))}
+            {chains.length > 10 && <div className="dim">+{chains.length - 10} more</div>}
+            <h5>How much we know</h5>
+            <div className="legend-row">
+              <i style={{ background: '#e6e8ec', width: 11, height: 11 }} />
+              <span>priced or mapped</span>
+            </div>
+            <div className="legend-row">
+              <i style={{ background: '#e6e8ec', opacity: 0.35 }} />
+              <span>name and address only</span>
+            </div>
+          </div>
+
+          <div className="livestats">
+            <h5>This market</h5>
+            <div><b>{sum?.total ?? 0}</b> stores</div>
+            <div><b>{sum?.priced ?? 0}</b> with prices</div>
+            <div><b>{sum?.mapped ?? 0}</b> with a layout</div>
+            <div className="dimline"><b>{sum?.unknown ?? 0}</b> we know nothing about</div>
+            <div className="dimline"><b>{(sum?.priceRows ?? 0).toLocaleString()}</b> price rows</div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Stores in this market ───────────────────────── */}
+      <h2 className="page-h">Stores in radius <span className="dim">{sum?.total ?? ''}</span></h2>
+      <table className="grid">
+        <thead>
+          <tr><th>Store</th><th>Brand</th><th>Distance</th><th>Prices</th><th>Aisles</th></tr>
+        </thead>
+        <tbody>
+          {(data?.stores || []).slice(0, 25).map((s) => (
+            <tr key={s.id}>
+              <td>
+                <button className="linklike" onClick={() => go('stores', { q: s.name })}>
+                  {s.name}
+                </button>
+                <div className="mono-sm">{s.address}</div>
+              </td>
+              <td>
+                <i className="swatch" style={{ background: colourFor(s.chain) }} />
+                {pretty(s.chain)}
+              </td>
+              <td className="mono-sm">{s.miles} mi</td>
+              <td>{s.prices || <span className="dim">0</span>}</td>
+              <td>{s.aisles || <span className="dim">0</span>}</td>
+            </tr>
+          ))}
+          {data && data.stores.length === 0 && (
+            <tr><td colSpan={5} className="empty">No stores within {miles} miles.</td></tr>
+          )}
+        </tbody>
+      </table>
+
+      {/* ── Worklists ───────────────────────────────────── */}
+      <h2 className="page-h">Needs attention</h2>
+      <div className="tiles">
+        <button className="tile tile-work" onClick={() => go('review')}>
+          <b>{screening?.pending?.actionable ?? '—'}</b>
+          <span>label findings to decide</span>
+          <em>additives an agency has acted on</em>
+        </button>
+        <button className="tile tile-work" onClick={() => go('catalogue', { screenStatus: 'unread' })}>
+          <b>{work?.labelsUnread?.toLocaleString() ?? '—'}</b>
+          <span>labels never read</span>
+          <em>not the same as nothing found</em>
+        </button>
+        <button className="tile tile-work" onClick={() => go('catalogue')}>
+          <b>{work?.missingCategory ?? '—'}</b><span>uncategorised</span>
+        </button>
+        <button className="tile tile-work" onClick={() => go('catalogue')}>
+          <b>{work?.noPriceAnywhere ?? '—'}</b><span>no price in any store</span>
+        </button>
+      </div>
+    </>
+  );
+}

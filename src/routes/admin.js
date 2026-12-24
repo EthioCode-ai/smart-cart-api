@@ -36,6 +36,7 @@ router.use('/catalogue', require('./adminCatalogue'));
 router.use('/users', require('./adminUsers'));
 router.use('/stores', require('./adminStores'));
 router.use('/layout', require('./adminLayout'));
+router.use('/markets', require('./adminMarkets'));
 
 // ── GET /api/admin/pending-prices ───────────────────────────
 // List quarantined market_prices writes, newest first.

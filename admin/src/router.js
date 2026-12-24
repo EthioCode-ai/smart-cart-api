@@ -14,7 +14,7 @@ const parse = () => {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, qs] = raw.split('?');
   return {
-    path: path || 'overview',
+    path: path || 'dashboard',
     params: Object.fromEntries(new URLSearchParams(qs || '')),
   };
 };

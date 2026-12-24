@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { admin, signIn, signInWithGoogle, signOut, hasSession, whoAmI } from './api.js';
 import GoogleButton from './GoogleButton.jsx';
 import { useRoute, go } from './router.js';
+import Dashboard from './pages/Dashboard.jsx';
 import Overview from './pages/Overview.jsx';
 import Catalogue from './pages/Catalogue.jsx';
 import Review from './pages/Review.jsx';
@@ -22,7 +23,8 @@ import Prices from './pages/Prices.jsx';
 import LayoutEditor from './pages/Layout.jsx';
 
 const NAV = [
-  { path: 'overview', label: 'Overview' },
+  { path: 'dashboard', label: 'Dashboard' },
+  { path: 'overview', label: 'Worklists' },
   { path: 'catalogue', label: 'Catalogue' },
   { path: 'stores', label: 'Stores' },
   { path: 'prices', label: 'Price quarantine' },
@@ -113,6 +115,7 @@ export default function App() {
   }
 
   const Page = {
+    dashboard: Dashboard,
     overview: Overview,
     catalogue: Catalogue,
     stores: Stores,
@@ -120,7 +123,7 @@ export default function App() {
     layout: LayoutEditor,
     review: Review,
     users: Users,
-  }[route.path] || Overview;
+  }[route.path] || Dashboard;
 
   return (
     <div className="shell">

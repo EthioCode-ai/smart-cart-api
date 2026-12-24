@@ -139,6 +139,10 @@ export const admin = {
   store: (id) => call(`/api/admin/stores/${id}`),
   updateStore: (id, patch) => call(`/api/admin/stores/${id}`, { method: 'PATCH', body: patch }),
 
+  // ── Markets ──────────────────────────────────────────────
+  markets: () => call('/api/admin/markets'),
+  marketStores: (lat, lng, miles) => call(`/api/admin/markets/stores${qs({ lat, lng, miles })}`),
+
   // ── Floor plans ──────────────────────────────────────────
   layout: (storeId) => call(`/api/admin/layout/${storeId}`),
   saveLayout: (storeId, items, note) =>
