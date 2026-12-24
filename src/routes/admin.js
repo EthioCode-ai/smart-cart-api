@@ -34,6 +34,7 @@ router.use(authenticate, requireAdmin);
 // gate in one place is why they are not mounted separately in server.js.
 router.use('/catalogue', require('./adminCatalogue'));
 router.use('/users', require('./adminUsers'));
+router.use('/stores', require('./adminStores'));
 
 // ── GET /api/admin/pending-prices ───────────────────────────
 // List quarantined market_prices writes, newest first.

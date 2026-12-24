@@ -67,6 +67,10 @@ const STAFF_FILES = [
   'routes/admin.js',
   'routes/adminCatalogue.js',
   'routes/adminUsers.js',
+  // Store detail lists what is priced in a store, which has to include the
+  // age-restricted lines: an operator reconciling a store's shelf against
+  // our prices cannot do it against a filtered list.
+  'routes/adminStores.js',
 ];
 
 // Enrichment workers deliberately read age-restricted rows; see the second

@@ -134,6 +134,16 @@ export const admin = {
       method: 'POST', body: { barcodes, restricted, note },
     }),
 
+  // ── Stores ───────────────────────────────────────────────
+  stores: (params) => call(`/api/admin/stores${qs(params)}`),
+  store: (id) => call(`/api/admin/stores/${id}`),
+  updateStore: (id, patch) => call(`/api/admin/stores/${id}`, { method: 'PATCH', body: patch }),
+
+  // ── Price quarantine ─────────────────────────────────────
+  pendingPrices: (reason) => call(`/api/admin/pending-prices${qs({ reason })}`),
+  promotePrice: (id) => call(`/api/admin/pending-prices/${id}/promote`, { method: 'POST', body: {} }),
+  rejectPrice: (id) => call(`/api/admin/pending-prices/${id}`, { method: 'DELETE' }),
+
   // ── Accounts ─────────────────────────────────────────────
   users: (q) => call(`/api/admin/users${qs({ q })}`),
   setRole: (id, role, note) =>
