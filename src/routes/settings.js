@@ -139,12 +139,12 @@ router.put('/', async (req, res) => {
     const result = await query(
       `INSERT INTO user_settings
          (user_id, dietary_restrictions, allergens, additive_alerts, additive_needs, gmo_alerts)
-       VALUES ($1, $2, $3, COALESCE($4, FALSE), COALESCE($5, '{}'), COALESCE($6, FALSE))
+       VALUES ($1, $2, $3, COALESCE($4, FALSE), COALESCE($5::text[], '{}'::text[]), COALESCE($6, FALSE))
        ON CONFLICT (user_id) DO UPDATE SET
          dietary_restrictions = $2,
          allergens = $3,
          additive_alerts = COALESCE($4, user_settings.additive_alerts),
-         additive_needs  = COALESCE($5, user_settings.additive_needs),
+         additive_needs  = COALESCE($5::text[], user_settings.additive_needs),
          gmo_alerts      = COALESCE($6, user_settings.gmo_alerts),
          updated_at = NOW()
        RETURNING *`,
@@ -747,10 +747,10 @@ router.put('/screening', async (req, res) => {
 
     const r = await query(
       `INSERT INTO user_settings (user_id, additive_alerts, additive_needs, gmo_alerts)
-       VALUES ($1, COALESCE($2, FALSE), COALESCE($3, '{}'), COALESCE($4, FALSE))
+       VALUES ($1, COALESCE($2, FALSE), COALESCE($3::text[], '{}'::text[]), COALESCE($4, FALSE))
        ON CONFLICT (user_id) DO UPDATE SET
          additive_alerts = COALESCE($2, user_settings.additive_alerts),
-         additive_needs  = COALESCE($3, user_settings.additive_needs),
+         additive_needs  = COALESCE($3::text[], user_settings.additive_needs),
          gmo_alerts      = COALESCE($4, user_settings.gmo_alerts),
          updated_at = NOW()
        RETURNING additive_alerts, additive_needs, gmo_alerts`,
