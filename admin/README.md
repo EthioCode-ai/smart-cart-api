@@ -77,24 +77,49 @@ cp .env.example .env     # VITE_API_URL
 npm run dev
 ```
 
-## Deploying to Vercel
+## Deploying
 
-The portal lives in this repository under `admin/`, so Vercel needs its root
-directory set. Render builds only the repository root and ignores this folder.
+**Live:** https://smart-cart-admin-pi.vercel.app
 
-1. Vercel → **Add New Project** → import this repository.
-2. **Root Directory**: `admin`
-3. Framework preset: **Vite** (detected). Build `npm run build`, output `dist`.
-4. Environment variable: `VITE_API_URL = https://smart-cart-api.onrender.com`
-5. Deploy.
+Connected to this repository, so a push to `main` that touches `admin/`
+deploys automatically.
 
-`vercel.json` sets SPA rewrites and `X-Robots-Tag: noindex` — this should
-never be indexed.
+| Setting | Value | Why it matters |
+|---|---|---|
+| Root Directory | `admin` | Without it a git build tries to build the Node API as a Vite app |
+| Framework | `vite` | |
+| Skip unaffected | on | A backend-only commit does not rebuild the portal |
+| `VITE_API_URL` | production + development | Preview falls back to the same URL in `api.js` |
 
-### One thing to decide after the first deploy
+Deploying by hand, when needed:
+
+```bash
+cd admin
+npx vercel deploy --prod --yes --scope ethiocode-ais-projects
+```
+
+### Who can reach it
+
+Two gates. **Vercel Authentication** is on for every `.vercel.app` URL
+(`ssoProtection: all_except_custom_domains`), so the page 302s to Vercel SSO
+before it even renders — you must be signed into the Vercel team. Then the
+portal's own sign-in needs a Smart Cart account with `role = 'admin'`.
+
+`vercel.json` adds `X-Robots-Tag: noindex`, `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer`, all verified on the live response.
+
+### A note on the connector
+
+The Vercel MCP connector is **read-only**: listing teams, projects and
+namespaces works, but `create_git_project` and project updates both return
+403. Everything that writes goes through the CLI (`npx vercel login --github`
+prints a device code to approve in a browser; `vercel whoami` hangs silently
+when there is no token).
+
+### One thing to decide later
 
 The API currently sends `Access-Control-Allow-Origin: *` because
 `FRONTEND_URL` is unset on Render. That is not a hole on its own — every route
 needs a bearer token, and CORS does not protect a token-authenticated API —
-but once the portal has a stable URL, setting `FRONTEND_URL` narrows it. Note
-that it would then also have to allow the mobile app's origin.
+but it could be narrowed now that the portal has a stable URL. It would then
+also have to allow the mobile app's origin.
