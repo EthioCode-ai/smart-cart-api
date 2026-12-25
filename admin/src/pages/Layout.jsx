@@ -373,6 +373,9 @@ export default function LayoutEditor() {
     e.stopPropagation();
     const b = boxOf(it, floorSize);
     const vertical = (it.orientation || DEFAULT_ORIENT[it.kind] || 'horizontal') === 'vertical';
+    // ONE undo entry for the whole drag, not one per mouse move - which is
+    // why this pushes directly instead of going through commit(). The moves
+    // themselves use setItems for the same reason.
     undo.current.push(items);
     resizing.current = {
       id: it.id, edge, vertical,
@@ -432,14 +435,14 @@ export default function LayoutEditor() {
     const ry = floorSize.h / next.h;
     commit((prev) => prev.map((i) => (i.x == null || i.y == null ? i : {
       ...i,
+      // source is untouched on purpose: a piece shifting because the floor
+      // grew is not the operator placing it, so a contributor's placement
+      // stays a contributor's. The spread already carries it.
       x: clamp(i.x * rx, 0, 1),
       y: clamp(i.y * ry, 0, 1),
-      // A piece the operator has not touched keeps its provenance; moving
-      // it because the floor grew is not the operator placing it.
-      source: i.source,
     })));
     setFloorSize(next);
-    setDirty(true);
+    // commit() has already marked the edit dirty.
   };
 
   // Drop a parked item onto the floor.
@@ -565,7 +568,7 @@ export default function LayoutEditor() {
           onMouseDown={onFloorDown}
           onMouseMove={(e) => { if (resizing.current) onResizeMove(e); else onMove(e); }}
           onMouseUp={(e) => { if (resizing.current) onResizeUp(); else onUp(e); }}
-          onMouseLeave={onUp}
+          onMouseLeave={(e) => { if (resizing.current) onResizeUp(); else onUp(e); }}
           style={{ aspectRatio: `${floorSize.w} / ${floorSize.h}` }}
         >
           <span className="wall wall-back">BACK WALL</span>
