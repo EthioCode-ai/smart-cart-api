@@ -98,6 +98,46 @@ describe('structured Walmart panel', () => {
     expect(normalizeNutrition(WALMART_PANEL, null).ingredients).toBe('CULTURED CREAM');
     expect(normalizeNutrition(WALMART_PANEL, '   ').ingredients).toBe('CULTURED CREAM');
   });
+
+  // ── ingredients_text: the panel the findings were read from ──
+  //
+  // This column is what the allergen and additive screeners read. It was
+  // missing from this chain entirely, so the page showed one field while
+  // every chip and finding came from another. The USDA fetcher writes ONLY
+  // ingredients_text, so without this the ~200 panels it adds would have
+  // produced allergen chips above an empty Ingredients section - a claim
+  // with its evidence hidden.
+  test('the screened panel wins over both older sources', () => {
+    const n = normalizeNutrition(WALMART_PANEL, 'OLD COLUMN', 'SCREENED PANEL');
+    expect(n.ingredients).toBe('SCREENED PANEL');
+  });
+
+  test('a panel that exists ONLY as ingredients_text is still shown', () => {
+    // Exactly the shape every USDA-fetched product will have.
+    const n = normalizeNutrition(WALMART_PANEL, null, 'WHOLE GRAIN OATS, CORN STARCH, SUGAR');
+    expect(n.ingredients).toBe('WHOLE GRAIN OATS, CORN STARCH, SUGAR');
+  });
+
+  test('an empty ingredients_text does not blank out a panel we already had', () => {
+    for (const empty of [null, undefined, '', '   ']) {
+      expect(normalizeNutrition(WALMART_PANEL, 'OLD COLUMN', empty).ingredients)
+        .toBe('OLD COLUMN');
+      expect(normalizeNutrition(WALMART_PANEL, null, empty).ingredients)
+        .toBe('CULTURED CREAM');
+    }
+  });
+
+  test('ingredients_text alone is enough with no nutrition at all', () => {
+    const n = normalizeNutrition(null, null, 'MILK, SALT, ENZYMES');
+    expect(n).not.toBeNull();
+    expect(n.ingredients).toBe('MILK, SALT, ENZYMES');
+  });
+
+  test('omitting the third argument behaves exactly as before', () => {
+    // Every pre-existing caller passes two arguments; none may change.
+    expect(normalizeNutrition(WALMART_PANEL, 'COLUMN WINS').ingredients).toBe('COLUMN WINS');
+    expect(normalizeNutrition(WALMART_PANEL, null).ingredients).toBe('CULTURED CREAM');
+  });
 });
 
 describe('legacy flat macros', () => {

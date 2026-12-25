@@ -63,8 +63,33 @@ function roundish(n) {
   return n.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
 }
 
-function normalizeNutrition(nutrition, ingredientsColumn) {
+/**
+ * @param nutrition         the products.nutrition JSONB
+ * @param ingredientsColumn products.ingredients - the old TEXT column
+ * @param ingredientsText   products.ingredients_text - THE SCREENED PANEL
+ *
+ * INGREDIENTS_TEXT WINS, AND THAT IS THE POINT.
+ *
+ * ingredients_text is the column the allergen and additive screeners
+ * actually read. Everything the app reports about a label - every allergen
+ * chip, every additive finding, every piece of stored evidence - is
+ * derived from it and from nothing else.
+ *
+ * It used to be absent from this chain entirely, so the page displayed one
+ * field while the labels came from another. For products backfilled out of
+ * the old `ingredients` column the two hold the same text and nothing
+ * looked wrong; but the USDA fetcher writes ONLY ingredients_text, so
+ * every panel it adds would have produced allergen chips with an empty
+ * Ingredients section underneath - a claim with its evidence hidden, on a
+ * page that tells the shopper to check the package.
+ *
+ * Putting it first rather than last is deliberate: when the sources
+ * disagree, the honest panel to show is the one the findings were read
+ * from, not an older copy that may say something else.
+ */
+function normalizeNutrition(nutrition, ingredientsColumn, ingredientsText) {
   const ingredients =
+    (ingredientsText && String(ingredientsText).trim()) ||
     (ingredientsColumn && String(ingredientsColumn).trim()) ||
     (nutrition && nutrition.ingredients && String(nutrition.ingredients).trim()) ||
     null;

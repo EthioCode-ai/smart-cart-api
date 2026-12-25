@@ -1614,7 +1614,9 @@ router.get('/:barcode/detail', optionalAuth, async (req, res) => {
       console.error('[screening] detail failed (non-fatal):', scrErr.message);
     }
 
-    const nutrition = normalizeNutrition(p.nutrition, p.ingredients);
+    // ingredients_text first: the Ingredients section must show the panel
+    // the allergen and additive findings were actually read from.
+    const nutrition = normalizeNutrition(p.nutrition, p.ingredients, p.ingredients_text);
 
     successResponse(res, {
       product: {
