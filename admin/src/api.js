@@ -160,8 +160,10 @@ export const admin = {
 
   // ── Floor plans ──────────────────────────────────────────
   layout: (storeId) => call(`/api/admin/layout/${storeId}`),
-  saveLayout: (storeId, items, note) =>
-    call(`/api/admin/layout/${storeId}`, { method: 'PUT', body: { items, note } }),
+  // The floor goes with the items on purpose: placements are fractions of
+  // it, so saving one without the other leaves the two disagreeing.
+  saveLayout: (storeId, items, floor, note) =>
+    call(`/api/admin/layout/${storeId}`, { method: 'PUT', body: { items, floor, note } }),
   clearPlacement: (storeId, kind, ref) =>
     call(`/api/admin/layout/${storeId}/${kind}/${encodeURIComponent(ref)}`, { method: 'DELETE' }),
 

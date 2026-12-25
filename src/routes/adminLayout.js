@@ -36,7 +36,7 @@ const num = (v) => (v === null || v === undefined ? null : Number(v));
 router.get('/:storeId', async (req, res) => {
   try {
     const store = await query(
-      'SELECT id, name, address, format_key FROM stores WHERE id = $1', [req.params.storeId],
+      'SELECT id, name, address, format_key, floor_w, floor_h FROM stores WHERE id = $1', [req.params.storeId],
     );
     if (!store.rowCount) return errorResponse(res, 404, 'Store not found');
     const formatKey = store.rows[0].format_key;
@@ -75,6 +75,9 @@ router.get('/:storeId', async (req, res) => {
         y: o ? num(o.y) : (base ? num(base.y) : null),
         orientation: o?.orientation || base?.orientation || null,
         size: o ? num(o.size) : (base?.size ?? null),
+        // The across dimension. Null is "unset", not 1 - see the migration:
+        // defaulting it would flatten every section that scales both ways.
+        sizeAcross: o ? num(o.size_across) : null,
         labelTurn: o?.label_turn || base?.labelTurn || null,
         source: o ? 'admin' : (base && base.x != null ? 'contributor' : 'unplaced'),
         placedBy: base?.placedBy || 0,
@@ -132,12 +135,35 @@ router.get('/:storeId', async (req, res) => {
 // saves the floor, not one box at a time.
 router.put('/:storeId', async (req, res) => {
   try {
-    const { items, note } = req.body || {};
+    const { items, note, floor } = req.body || {};
     if (!Array.isArray(items)) return errorResponse(res, 400, 'items must be an array');
     if (items.length > 500) return errorResponse(res, 400, 'Too many items in one save');
 
     const store = await query('SELECT id FROM stores WHERE id = $1', [req.params.storeId]);
     if (!store.rowCount) return errorResponse(res, 404, 'Store not found');
+
+    // THE FLOOR, SAVED WITH THE PLACEMENTS AND NOT BEFORE THEM.
+    //
+    // Placements are fractions of the floor, so the two only mean anything
+    // together. Writing the floor in its own request would leave a window
+    // where every existing fraction referred to a shape that no longer
+    // existed - the editor rescales them when it extends, and this must
+    // land in the same save as the rescaled values.
+    //
+    // Refused rather than clamped, like a coordinate outside the floor: a
+    // size out of range is a bug in the caller, and quietly rounding it
+    // would hide that while producing a floor nobody chose.
+    if (floor !== undefined && floor !== null) {
+      const w = Number(floor.w);
+      const h = Number(floor.h);
+      const ok = Number.isFinite(w) && Number.isFinite(h)
+        && w >= 300 && w <= 6000 && h >= 300 && h <= 6000;
+      if (!ok) return errorResponse(res, 400, 'floor.w and floor.h must be between 300 and 6000');
+      await query(
+        'UPDATE stores SET floor_w = $2, floor_h = $3 WHERE id = $1',
+        [req.params.storeId, Math.round(w), Math.round(h)],
+      );
+    }
 
     const KINDS = ['aisle', 'zone', 'landmark', 'lane'];
     const clean = [];
@@ -160,6 +186,8 @@ router.put('/:storeId', async (req, res) => {
         y: it.hidden ? null : it.y,
         orientation: ['vertical', 'horizontal'].includes(it.orientation) ? it.orientation : null,
         size: typeof it.size === 'number' && it.size >= 0.3 && it.size <= 4 ? it.size : null,
+        sizeAcross: typeof it.sizeAcross === 'number' && it.sizeAcross >= 0.3 && it.sizeAcross <= 4
+          ? it.sizeAcross : null,
         labelTurn: ['up', 'down', 'flat'].includes(it.labelTurn) ? it.labelTurn : null,
         label: typeof it.label === 'string' && it.label.trim() ? it.label.trim() : null,
         hidden: it.hidden === true,
@@ -170,15 +198,16 @@ router.put('/:storeId', async (req, res) => {
     for (const c of clean) {
       await query(
         `INSERT INTO store_layout_overrides
-           (store_id, kind, ref, x, y, orientation, size, label_turn, label, hidden, note,
+           (store_id, kind, ref, x, y, orientation, size, size_across, label_turn, label, hidden, note,
             updated_by, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now())
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now())
          ON CONFLICT (store_id, kind, ref) DO UPDATE SET
            x = EXCLUDED.x, y = EXCLUDED.y, orientation = EXCLUDED.orientation,
-           size = EXCLUDED.size, label_turn = EXCLUDED.label_turn,
+           size = EXCLUDED.size, size_across = EXCLUDED.size_across,
+           label_turn = EXCLUDED.label_turn,
            label = EXCLUDED.label, hidden = EXCLUDED.hidden, note = EXCLUDED.note,
            updated_by = EXCLUDED.updated_by, updated_at = now()`,
-        [req.params.storeId, c.kind, c.ref, c.x, c.y, c.orientation, c.size,
+        [req.params.storeId, c.kind, c.ref, c.x, c.y, c.orientation, c.size, c.sizeAcross,
           c.labelTurn, c.label, c.hidden, c.note, req.user.id],
       );
     }

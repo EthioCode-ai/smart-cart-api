@@ -507,7 +507,7 @@ router.get('/:storeId', async (req, res) => {
 
     // Verify store exists
     const storeCheck = await query(
-      'SELECT id, name, google_place_id, format_key FROM stores WHERE id = $1',
+      'SELECT id, name, google_place_id, format_key, floor_w, floor_h FROM stores WHERE id = $1',
       [storeId]
     );
 
@@ -681,7 +681,8 @@ router.get('/:storeId', async (req, res) => {
     // faces carry identical coordinates, so that comparison cannot matter.
     const overrides = await query(
       `SELECT kind, ref, x::float AS x, y::float AS y, orientation,
-              size::float AS size, label_turn, label, hidden
+              size::float AS size, size_across::float AS size_across,
+              label_turn, label, hidden
          FROM store_layout_overrides WHERE store_id = $1`,
       [storeId],
     );
@@ -707,6 +708,7 @@ router.get('/:storeId', async (req, res) => {
             x: o.x, y: o.y,
             orientation: o.orientation || null,
             size: o.size ?? null,
+            sizeAcross: o.size_across ?? null,
             // Not a count of people. An operator placement is one decision
             // that outranks any number of taps, and `source` says which it
             // is rather than dressing it up as a crowd.
@@ -716,7 +718,7 @@ router.get('/:storeId', async (req, res) => {
         }
       } else if (o.kind === 'landmark') {
         placementByLandmark.set(o.ref, {
-          x: o.x, y: o.y, size: o.size ?? null,
+          x: o.x, y: o.y, size: o.size ?? null, sizeAcross: o.size_across ?? null,
           placedBy: ADMIN_PRECEDENCE, source: 'admin',
         });
       } else if (o.kind === 'zone') {
@@ -724,6 +726,7 @@ router.get('/:storeId', async (req, res) => {
           x: o.x, y: o.y,
           orientation: o.orientation || null,
           size: o.size ?? null,
+          sizeAcross: o.size_across ?? null,
           labelTurn: o.label_turn || null,
           label: o.label || null,
           source: 'admin',
@@ -813,6 +816,13 @@ router.get('/:storeId', async (req, res) => {
         googlePlaceId: store.google_place_id,
       },
       layout: {
+        // THE SHAPE EVERY FRACTION IS A FRACTION OF.
+        // Placements are 0..1, which is portable only if both ends agree
+        // what they are a proportion of. Null means the default the editor
+        // has always drawn, so a store nobody has resized is unchanged.
+        floor: (store.floor_w && store.floor_h)
+          ? { w: store.floor_w, h: store.floor_h }
+          : null,
         entrances,
         // Sequential, the way a shopper reads them. The SQL ordered by
         // position_index then by STRING, so the app was receiving
@@ -893,6 +903,7 @@ router.get('/:storeId', async (req, res) => {
                 x: o.x, y: o.y,
                 orientation: o.orientation ?? z.orientation ?? null,
                 size: o.size ?? z.size ?? null,
+                sizeAcross: o.sizeAcross ?? z.sizeAcross ?? null,
                 labelTurn: o.labelTurn ?? z.labelTurn ?? null,
                 label: o.label ?? z.label ?? null,
                 source: 'admin',
@@ -910,6 +921,7 @@ router.get('/:storeId', async (req, res) => {
               x: o.x, y: o.y,
               orientation: o.orientation,
               size: o.size,
+              sizeAcross: o.sizeAcross,
               labelTurn: o.labelTurn,
               label: o.label,
               source: 'admin',
