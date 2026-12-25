@@ -20,9 +20,20 @@ const path = require('path');
 const UTIL = path.join(__dirname, 'aisleSnap.js');
 const EDITOR = path.join(__dirname, '..', '..', 'admin', 'src', 'pages', 'Layout.jsx');
 
-/** Source with comments and blank lines removed, for comparison only. */
+/**
+ * Source with comments and blank lines removed, for comparison only.
+ *
+ * CARRIAGE RETURNS COME OFF FIRST, and that is not fussiness. Git checks
+ * these files out with CRLF on Windows, and in JavaScript `.` matches any
+ * character EXCEPT a line terminator - \r included. So `//.*$` quietly
+ * failed to strip a comment from a CRLF file while stripping it from an
+ * LF one, and this test reported drift between two identical functions.
+ * It cost a merge's worth of confusion before the diff showed the only
+ * difference was a comment that should not have been there at all.
+ */
 function strip(src) {
   return src
+    .replace(/\r/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n')
     .map((l) => l.replace(/\/\/.*$/, '').trim())
