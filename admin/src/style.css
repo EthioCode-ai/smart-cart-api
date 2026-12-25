@@ -336,3 +336,21 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 
   color: #1a1d24; border-radius: 5px; padding: 6px 8px; font: inherit;
   font-size: 12.5px; cursor: pointer; }
 .iw-acts button:hover { background: #eef2f8; border-color: #9aa6b8; }
+
+/* ── Floor editor: extend controls and resize handles ────────
+   The handles sit on the SELECTED piece only; see Layout.jsx. */
+.floor-ctl { display: inline-flex; align-items: center; gap: 4px;
+  padding-left: 10px; margin-left: 4px; border-left: 1px solid var(--line); }
+.floor-ctl b { color: var(--faint); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .06em; font-weight: 650; margin-right: 2px; }
+.floor-ctl .btn { padding: 4px 7px; font-size: 11.5px; }
+.floor-ctl i { color: var(--faint); font-style: normal; font-size: 11px;
+  margin-left: 4px; }
+
+/* A handle is a grab target first and a decoration second: 11px square,
+   which is small enough not to cover a narrow aisle and big enough to hit. */
+.rz { position: absolute; width: 11px; height: 11px; background: var(--accent);
+  border: 1px solid #0f1115; border-radius: 2px; z-index: 5; }
+.rz-e  { right: -6px; top: 50%; margin-top: -5.5px; cursor: ew-resize; }
+.rz-s  { bottom: -6px; left: 50%; margin-left: -5.5px; cursor: ns-resize; }
+.rz-se { right: -6px; bottom: -6px; cursor: nwse-resize; }

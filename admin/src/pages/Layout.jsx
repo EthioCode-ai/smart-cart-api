@@ -27,9 +27,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { admin } from '../api.js';
 import { go, useRoute } from '../router.js';
 
-const W = 900;          // the floor, in its own coordinates
-const H = 620;
-const SNAP = 10;        // px from a wall before a piece sits flush
+// THE DEFAULT FLOOR, not THE floor. A store can be sized - see extend() -
+// and its dimensions live on stores.floor_w / floor_h. These are what an
+// unsized store draws at, which is exactly what it has always drawn at.
+const DEFAULT_FLOOR = { w: 900, h: 620 };
+const FLOOR_MIN = 300;
+const FLOOR_MAX = 6000;
+const FLOOR_STEP = 150;  // one click of "extend", in floor coordinates
+const SNAP = 10;         // px from a wall before a piece sits flush
 
 // How big each kind draws. `long` runs along the piece; size scales it.
 const BOX = {
@@ -42,16 +47,24 @@ const BOX = {
 const DEFAULT_ORIENT = { aisle: 'vertical', lane: 'horizontal', zone: 'horizontal' };
 const SIZES = [0.5, 0.7, 1, 1.4, 1.9, 2.6];
 
-function boxOf(it) {
+function boxOf(it, floor = DEFAULT_FLOOR) {
+  const W = floorSize.w;
+  const H = floorSize.h;
   if (it.kind === 'landmark') return { w: BOX.landmark.w, h: BOX.landmark.h };
   const shape = it.kind === 'zone' ? (it.shape === 'counter' ? 'counter' : 'section') : it.kind;
   const b = BOX[shape] || BOX.section;
   const k = it.size || 1;
   const vertical = (it.orientation || DEFAULT_ORIENT[it.kind] || 'horizontal') === 'vertical';
   const across = b.acrossPx || (b.across * (vertical ? W : H));
-  // A section is an area, so it scales both ways; everything else keeps its
-  // depth and only gains length.
-  const kAcross = shape === 'section' ? k : 1;
+  // TWO DIMENSIONS WHEN ONE HAS BEEN SET, ONE WHEN IT HAS NOT.
+  //
+  // sizeAcross null is "unset", not 1, and the fallback is exactly the old
+  // rule: a section is an area so it scaled both ways, everything else kept
+  // its depth and only gained length. Treating null as 1 would flatten
+  // every section anybody has already sized.
+  const kAcross = typeof it.sizeAcross === 'number'
+    ? it.sizeAcross
+    : (shape === 'section' ? k : 1);
   return vertical
     ? { w: across * kAcross, h: b.long * H * k }
     : { w: b.long * W * k, h: across * kAcross };
@@ -176,9 +189,11 @@ export default function LayoutEditor() {
   const [busy, setBusy] = useState(false);
   const [stores, setStores] = useState(null);
   const [band, setBand] = useState(null);
+  const [floorSize, setFloorSize] = useState(DEFAULT_FLOOR);
   const undo = useRef([]);
   const floor = useRef(null);
   const drag = useRef(null);
+  const resizing = useRef(null);
 
   // ── Load ──────────────────────────────────────────────────
   useEffect(() => {
@@ -193,6 +208,9 @@ export default function LayoutEditor() {
       .then((d) => {
         setStore(d.store);
         setItems(d.items.map((i) => ({ ...i, id: `${i.kind}|${i.ref}` })));
+        setFloorSize(d.store?.floor_w && d.store?.floor_h
+          ? { w: d.store.floor_w, h: d.store.floor_h }
+          : DEFAULT_FLOOR);
         setDirty(false);
         undo.current = [];
       })
@@ -240,8 +258,8 @@ export default function LayoutEditor() {
       if (move && sel.size) {
         e.preventDefault();
         patchSelected((i) => ({
-          x: clamp((i.x ?? 0.5) + move[0] / W, 0, 1),
-          y: clamp((i.y ?? 0.5) + move[1] / H, 0, 1),
+          x: clamp((i.x ?? 0.5) + move[0] / floorSize.w, 0, 1),
+          y: clamp((i.y ?? 0.5) + move[1] / floorSize.h, 0, 1),
           source: 'admin',
         }));
         return;
@@ -290,7 +308,7 @@ export default function LayoutEditor() {
     if (!d) return;
     const dx = (e.clientX - r.left) / r.width - d.startX;
     const dy = (e.clientY - r.top) / r.height - d.startY;
-    if (!d.moved && Math.abs(dx) * W < 2 && Math.abs(dy) * H < 2) return;
+    if (!d.moved && Math.abs(dx) * floorSize.w < 2 && Math.abs(dy) * floorSize.h < 2) return;
     d.moved = true;
     setItems((prev) => prev.map((i) => (d.origin[i.id]
       ? { ...i, x: clamp(d.origin[i.id].x + dx, 0, 1), y: clamp(d.origin[i.id].y + dy, 0, 1), source: 'admin' }
@@ -315,12 +333,12 @@ export default function LayoutEditor() {
       undo.current.push(prev);
       return prev.map((i) => {
         if (!d.origin[i.id]) return i;
-        const b = boxOf(i);
-        let px = i.x * W - b.w / 2;
-        let py = i.y * H - b.h / 2;
-        if (px <= SNAP) px = 0; else if (px >= W - b.w - SNAP) px = W - b.w;
-        if (py <= SNAP) py = 0; else if (py >= H - b.h - SNAP) py = H - b.h;
-        return { ...i, x: (px + b.w / 2) / W, y: (py + b.h / 2) / H };
+        const b = boxOf(i, floorSize);
+        let px = i.x * floorSize.w - b.w / 2;
+        let py = i.y * floorSize.h - b.h / 2;
+        if (px <= SNAP) px = 0; else if (px >= floorSize.w - b.w - SNAP) px = floorSize.w - b.w;
+        if (py <= SNAP) py = 0; else if (py >= floorSize.h - b.h - SNAP) py = floorSize.h - b.h;
+        return { ...i, x: (px + b.w / 2) / floorSize.w, y: (py + b.h / 2) / floorSize.h };
       });
     });
     setDirty(true);
@@ -333,6 +351,98 @@ export default function LayoutEditor() {
     const y = (e.clientY - r.top) / r.height;
     setSel(new Set());
     setBand({ x1: x, y1: y, x2: x, y2: y });
+  };
+
+  // ── DRAG-RESIZE ─────────────────────────────────────────────
+  //
+  // Sizing was +/- through six fixed steps, and a section scaled both
+  // axes together - so Produce could be bigger or smaller but never long
+  // and thin. A produce wall runs the length of a side; a bakery counter
+  // is square-ish. One number could not say both.
+  //
+  // The east handle grows the piece along itself, the south handle across
+  // it, and the corner does both. Which screen axis that is depends on the
+  // piece's orientation, so the handles ask boxOf rather than assuming
+  // width means length.
+  //
+  // Multipliers, not pixels: the stored value is a scale on the kind's
+  // default box, which is what keeps a plan meaningful on a phone whose
+  // floor is a different number of pixels.
+  const onResizeDown = (e, it, edge) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const b = boxOf(it, floorSize);
+    const vertical = (it.orientation || DEFAULT_ORIENT[it.kind] || 'horizontal') === 'vertical';
+    // ONE undo entry for the whole drag, not one per mouse move - which is
+    // why this pushes directly instead of going through commit(). The moves
+    // themselves use setItems for the same reason.
+    undo.current.push(items);
+    resizing.current = {
+      id: it.id, edge, vertical,
+      startX: e.clientX,
+      startY: e.clientY,
+      // The pixel size of one unit of each multiplier, so a drag converts
+      // to a scale rather than to a length.
+      longPx: (vertical ? b.h : b.w) / (it.size || 1),
+      acrossPx: (vertical ? b.w : b.h)
+        / (typeof it.sizeAcross === 'number' ? it.sizeAcross : 1),
+      size0: it.size || 1,
+      across0: typeof it.sizeAcross === 'number'
+        ? it.sizeAcross
+        : ((it.kind === 'zone' && it.shape !== 'counter') ? (it.size || 1) : 1),
+    };
+  };
+
+  const onResizeMove = (e) => {
+    const r = resizing.current;
+    if (!r) return;
+    const box = floor.current?.getBoundingClientRect();
+    if (!box) return;
+    // The canvas is drawn at some screen size; convert back to floor units.
+    const scale = floorSize.w / box.width;
+    const dLong = ((r.vertical ? e.clientY - r.startY : e.clientX - r.startX) * scale);
+    const dAcross = ((r.vertical ? e.clientX - r.startX : e.clientY - r.startY) * scale);
+
+    const next = {};
+    if (r.edge !== 's') next.size = clamp(r.size0 + dLong / r.longPx, 0.3, 4);
+    if (r.edge !== 'e') next.sizeAcross = clamp(r.across0 + dAcross / r.acrossPx, 0.3, 4);
+    setItems((prev) => prev.map((i) => (i.id === r.id
+      ? { ...i, ...next, source: 'admin' } : i)));
+    setDirty(true);
+  };
+
+  const onResizeUp = () => { resizing.current = null; };
+
+  // ── EXTENDING THE FLOOR ─────────────────────────────────────
+  //
+  // THE RESCALE IS THE WHOLE POINT. Placements are fractions of the floor,
+  // so growing the floor without touching them drags everything toward the
+  // origin: a piece at y = 0.9 of a 620-deep floor sits at 558, and after
+  // the floor becomes 770 that same 0.9 is 693 - the back wall moved and
+  // took the shelving with it.
+  //
+  // Multiplying each fraction by the ratio of old to new keeps every piece
+  // where it physically was, and the new space appears at the far edge,
+  // which is what "extend" means. Shrinking does the same in reverse and
+  // is clamped, so a piece cannot be pushed outside the floor.
+  const resize = (dw, dh) => {
+    const next = {
+      w: clamp(floorSize.w + dw, FLOOR_MIN, FLOOR_MAX),
+      h: clamp(floorSize.h + dh, FLOOR_MIN, FLOOR_MAX),
+    };
+    if (next.w === floorSize.w && next.h === floorSize.h) return;
+    const rx = floorSize.w / next.w;
+    const ry = floorSize.h / next.h;
+    commit((prev) => prev.map((i) => (i.x == null || i.y == null ? i : {
+      ...i,
+      // source is untouched on purpose: a piece shifting because the floor
+      // grew is not the operator placing it, so a contributor's placement
+      // stays a contributor's. The spread already carries it.
+      x: clamp(i.x * rx, 0, 1),
+      y: clamp(i.y * ry, 0, 1),
+    })));
+    setFloorSize(next);
+    // commit() has already marked the edit dirty.
   };
 
   // Drop a parked item onto the floor.
@@ -356,13 +466,17 @@ export default function LayoutEditor() {
   const save = async () => {
     setBusy(true); setErr(null); setOk(null);
     try {
+      // The floor travels with the placements: they are fractions of it, so
+      // saving one without the other would leave the two disagreeing.
       const payload = items
         .filter((i) => i.source === 'admin' && i.x != null && i.y != null)
         .map((i) => ({
           kind: i.kind, ref: i.ref, x: Number(i.x.toFixed(4)), y: Number(i.y.toFixed(4)),
-          orientation: i.orientation || null, size: i.size || null, labelTurn: i.labelTurn || null,
+          orientation: i.orientation || null, size: i.size || null,
+          sizeAcross: typeof i.sizeAcross === 'number' ? Number(i.sizeAcross.toFixed(2)) : null,
+          labelTurn: i.labelTurn || null,
         }));
-      const r = await admin.saveLayout(storeId, payload);
+      const r = await admin.saveLayout(storeId, payload, floorSize);
       setOk(`${r.saved} placements saved.`);
       setDirty(false);
       load();
@@ -417,6 +531,27 @@ export default function LayoutEditor() {
           <button className="btn" disabled={!sel.size} onClick={() => stepSize(-1)}>Shorter <kbd>−</kbd></button>
           <button className="btn" disabled={!sel.size} onClick={() => stepSize(1)}>Longer <kbd>+</kbd></button>
           <button className="btn" disabled={!sel.size} onClick={park}>Park</button>
+
+          {/* THE FLOOR ITSELF. Extending rescales every placement so the
+              plan does not move - the new space appears at the far edge,
+              which is what extending a shop means. The readout is there
+              because "wider" with no number is a guess. */}
+          <span className="floor-ctl">
+            <b>Floor</b>
+            <button className="btn" title="Narrower"
+              disabled={floorSize.w <= FLOOR_MIN}
+              onClick={() => resize(-FLOOR_STEP, 0)}>&minus;W</button>
+            <button className="btn" title="Wider"
+              disabled={floorSize.w >= FLOOR_MAX}
+              onClick={() => resize(FLOOR_STEP, 0)}>+W</button>
+            <button className="btn" title="Shallower"
+              disabled={floorSize.h <= FLOOR_MIN}
+              onClick={() => resize(0, -FLOOR_STEP)}>&minus;D</button>
+            <button className="btn" title="Deeper"
+              disabled={floorSize.h >= FLOOR_MAX}
+              onClick={() => resize(0, FLOOR_STEP)}>+D</button>
+            <i className="mono-sm">{floorSize.w}&times;{floorSize.h}</i>
+          </span>
           <button className="btn primary" disabled={!dirty || busy} onClick={save}>
             {busy ? 'Saving…' : dirty ? 'Save floor' : 'Saved'}
           </button>
@@ -431,10 +566,10 @@ export default function LayoutEditor() {
           ref={floor}
           className="floor"
           onMouseDown={onFloorDown}
-          onMouseMove={onMove}
-          onMouseUp={onUp}
-          onMouseLeave={onUp}
-          style={{ aspectRatio: `${W} / ${H}` }}
+          onMouseMove={(e) => { if (resizing.current) onResizeMove(e); else onMove(e); }}
+          onMouseUp={(e) => { if (resizing.current) onResizeUp(); else onUp(e); }}
+          onMouseLeave={(e) => { if (resizing.current) onResizeUp(); else onUp(e); }}
+          style={{ aspectRatio: `${floorSize.w} / ${floorSize.h}` }}
         >
           <span className="wall wall-back">BACK WALL</span>
           <span className="wall wall-front">FRONT — THE WAY IN</span>
@@ -442,7 +577,7 @@ export default function LayoutEditor() {
           <span className="wall wall-right">RIGHT</span>
 
           {placed.map((it) => {
-            const b = boxOf(it);
+            const b = boxOf(it, floorSize);
             const isSel = sel.has(it.id);
             return (
               <div
@@ -450,14 +585,36 @@ export default function LayoutEditor() {
                 className={`piece p-${it.kind} s-${it.source}${isSel ? ' sel' : ''}`}
                 onMouseDown={(e) => onPieceDown(e, it)}
                 style={{
-                  left: `${(it.x * W - b.w / 2) / W * 100}%`,
-                  top: `${(it.y * H - b.h / 2) / H * 100}%`,
-                  width: `${b.w / W * 100}%`,
-                  height: `${b.h / H * 100}%`,
+                  left: `${(it.x * floorSize.w - b.w / 2) / floorSize.w * 100}%`,
+                  top: `${(it.y * floorSize.h - b.h / 2) / floorSize.h * 100}%`,
+                  width: `${b.w / floorSize.w * 100}%`,
+                  height: `${b.h / floorSize.h * 100}%`,
                 }}
                 title={`${it.label} · ${it.source}`}
               >
                 <span>{it.label}</span>
+                {/* Only on the selected piece: handles on all of them would
+                    bury a busy floor under grab targets, and a stray drag
+                    on an unselected box is a resize nobody asked for. */}
+                {sel.has(it.id) && it.kind !== 'landmark' && (
+                  <>
+                    <i
+                      className="rz rz-e"
+                      onMouseDown={(e) => onResizeDown(e, it, 'e')}
+                      title="Drag to lengthen"
+                    />
+                    <i
+                      className="rz rz-s"
+                      onMouseDown={(e) => onResizeDown(e, it, 's')}
+                      title="Drag to widen"
+                    />
+                    <i
+                      className="rz rz-se"
+                      onMouseDown={(e) => onResizeDown(e, it, 'se')}
+                      title="Drag to resize both ways"
+                    />
+                  </>
+                )}
               </div>
             );
           })}
