@@ -1403,6 +1403,40 @@ router.post('/ocr-vision', authenticate, async (req, res) => {
 // `?storeId=` scopes price/aisle/listing facts to one store. Without it
 // the catalogue price is returned and `listing` is the most recent
 // observation anywhere.
+// ── GET /api/products/:barcode/alert ────────────────────────
+// Does this product carry anything the shopper asked to be warned about?
+//
+// WHY THIS IS ITS OWN ENDPOINT AND NOT PART OF /lookup.
+// The scan path has a stated under-two-seconds promise, and POST /lookup
+// deliberately carries no screening for that reason. But a shopper
+// standing in the aisle with the product in their hand is exactly who
+// needs to know, and the scan result card used to say only "Product
+// Found" - the warning did not appear until they had already added it.
+//
+// So the scanner calls this AFTER the card renders. The card is never
+// delayed by it; the warning arrives a moment later and the decision to
+// add is still ahead of the shopper. Cost here is one settings read, and
+// alertForBarcode does no further work at all when every switch is off -
+// which is the default for every account.
+//
+// optionalAuth: an anonymous caller has no settings, so settingsFor
+// returns everything off and this answers "nothing to say" immediately.
+// Returns { alert: null } rather than 404 when there is nothing to
+// report, so the client has one shape to handle.
+router.get('/:barcode/alert', optionalAuth, async (req, res) => {
+  try {
+    const { barcode } = req.params;
+    const alert = await screeningService.alertForBarcode(barcode, req.user?.id || null);
+    return successResponse(res, { alert: alert && alert.alert ? alert : null });
+  } catch (error) {
+    // Non-fatal, like every other screening read: a failure here must not
+    // break a scan. Saying nothing is the safe answer for a WARNING - the
+    // shopper is no worse off than before this endpoint existed.
+    console.error('[screening] scan alert failed (non-fatal):', error.message);
+    return successResponse(res, { alert: null });
+  }
+});
+
 router.get('/:barcode/detail', optionalAuth, async (req, res) => {
   const { barcode } = req.params;
   const storeId = typeof req.query.storeId === 'string' && req.query.storeId.trim()
@@ -1415,6 +1449,7 @@ router.get('/:barcode/detail', optionalAuth, async (req, res) => {
               image_url, price, unit_price, unit_price_uom, taxonomy_source,
               nutrition, ingredients, allergens, dietary_tags, product_intel,
               additive_screen_status, ingredients_text, ingredients_source,
+              allergen_screen_status, allergen_traces,
               gmo_status, gmo_source_clues,
               created_at, updated_at
          FROM products
@@ -1595,7 +1630,19 @@ router.get('/:barcode/detail', optionalAuth, async (req, res) => {
         catalogPrice: p.price !== null ? parseFloat(p.price) : null,
         unitPrice: p.unit_price !== null ? parseFloat(p.unit_price) : null,
         unitPriceUom: p.unit_price_uom || null,
+        // ── Allergens ────────────────────────────────────────
+        // allergenScreenStatus is what makes the empty list readable.
+        // `allergens: []` with status 'not_screened' means NOBODY HAS READ
+        // THIS LABEL; the same empty list with 'declared' or 'ingredients'
+        // means read and none found. Collapsing NULL to [] without saying
+        // which is which told the app that 1326 unread products had no
+        // allergens - the exact mistake the additive section below was
+        // built to avoid, made one field higher up.
         allergens: p.allergens || [],
+        allergenScreenStatus: p.allergen_screen_status || 'not_screened',
+        // May-contain / shared-facility warnings. A DIFFERENT claim from an
+        // ingredient and never merged into allergens.
+        allergenTraces: p.allergen_traces || [],
         // ── Label screening ──────────────────────────────────
         // 'read' or 'unread', STATED. The page renders a different thing for
         // each, because a product with no findings and a product nobody has

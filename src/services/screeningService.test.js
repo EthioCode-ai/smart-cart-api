@@ -88,6 +88,58 @@ describe('unread is not clean', () => {
   });
 });
 
+describe('the allergen warning fires for the words people actually pick', () => {
+  // THE BUG: this matched the shopper's declared allergens to the
+  // catalogue's with a plain lowercase string comparison. Settings offered
+  // 'milk' and 'nuts'; the catalogue stores 'dairy' and 'tree nuts'. So the
+  // add-to-list warning did not fire for the two commonest allergens in the
+  // US. This is the path that actually warns somebody, so it matters more
+  // than the identical fault in allergenOverrideService.
+  test("declaring 'milk' warns on a product labelled 'dairy'", async () => {
+    mockDb([product({ allergens: ['dairy'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['milk'] }));
+    expect(r.get('B1').allergens).toEqual(['dairy']);
+  });
+
+  test("declaring 'nuts' warns on a product labelled 'tree nuts'", async () => {
+    mockDb([product({ allergens: ['tree nuts'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['nuts'] }));
+    expect(r.get('B1').allergens).toEqual(['tree nuts']);
+  });
+
+  test('Open Food Facts wording on the product side still matches', async () => {
+    mockDb([product({ allergens: ['crustaceans', 'gluten'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['shellfish'] }));
+    expect(r.get('B1').allergens).toEqual(['shellfish']);
+  });
+
+  test('peanuts do NOT warn someone who only declared tree nuts', async () => {
+    // Over-warning is its own failure: separate FDA allergens.
+    mockDb([product({ allergens: ['peanuts'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['tree nuts'] }));
+    expect(r.get('B1').allergens).toEqual([]);
+  });
+
+  test("a declared 'sulfites' warns about nothing here - it is an additive", async () => {
+    mockDb([product({ allergens: ['dairy'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['sulfites'] }));
+    expect(r.get('B1').allergens).toEqual([]);
+  });
+
+  test('an unscreened product warns about nothing, declaring anything', async () => {
+    // allergens NULL is "never read", and must not behave like a match.
+    mockDb([product({ allergens: null })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['milk'] }));
+    expect(r.get('B1').allergens).toEqual([]);
+  });
+
+  test('declaring nothing reports no allergens even on a labelled product', async () => {
+    mockDb([product({ allergens: ['dairy'] })], []);
+    const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: [] }));
+    expect(r.get('B1').allergens).toEqual([]);
+  });
+});
+
 describe('the switches decide, and default to off', () => {
   test('alerts off means nothing is reported, even for a phase-out dye', async () => {
     mockDb([product()], [finding('policy', 'Red 40', 'Red 40')]);
@@ -153,16 +205,22 @@ describe('the finding carries its evidence', () => {
 });
 
 describe('allergens ride the same path', () => {
+  // These two now assert the CANONICAL name rather than the catalogue's
+  // raw string. The matching behaviour they were written to protect is
+  // unchanged - case and padding are still ignored - but the reported
+  // value is canonicalised, so a chip reads 'peanuts' instead of the
+  // stored '  Peanuts ' with its leading and trailing spaces. Returning
+  // the raw form was an artifact of comparing strings, not a requirement.
   test('a declared allergen the shopper listed is reported', async () => {
     mockDb([product({ allergens: ['Milk', 'Soy'] })], []);
     const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['soy'] }));
-    expect(r.get('B1').allergens).toEqual(['Soy']);
+    expect(r.get('B1').allergens).toEqual(['soy']);
   });
 
   test('matching ignores case and padding, because people type both', async () => {
     mockDb([product({ allergens: ['  Peanuts '] })], []);
     const r = await svc.screenBarcodes(['B1'], SETTINGS({ allergens: ['PEANUTS'] }));
-    expect(r.get('B1').allergens).toEqual(['  Peanuts ']);
+    expect(r.get('B1').allergens).toEqual(['peanuts']);
   });
 
   test('an allergen nobody listed is not reported', async () => {

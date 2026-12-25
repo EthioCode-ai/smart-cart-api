@@ -334,3 +334,62 @@ describe('GET /api/products/:barcode/detail', () => {
     });
   });
 });
+
+describe('an unread allergen panel is not a clean one', () => {
+  // THE BUG THIS PINS. The response did `allergens: p.allergens || []` with
+  // nothing alongside it, so a product whose label has never been read came
+  // back identical to one read and found clear - an empty list either way.
+  // 1326 of 1361 products are unread, so the app was being told that almost
+  // the whole catalogue contains no allergens.
+  const withAllergens = (over) => ({ ...PRODUCT_ROW, ...over });
+
+  const fetchDetail = async (row) => {
+    query
+      .mockResolvedValueOnce({ rows: [row] })   // product
+      .mockResolvedValueOnce({ rows: [] })      // listing
+      .mockResolvedValueOnce({ rows: [] });     // images
+    const { body } = await call(app(), `/api/products/${BARCODE}/detail`);
+    return body.product;
+  };
+
+  test('never screened: empty list, but the status says so', async () => {
+    const p = await fetchDetail(withAllergens({
+      allergens: null, allergen_screen_status: 'not_screened', allergen_traces: null,
+    }));
+    expect(p.allergens).toEqual([]);
+    expect(p.allergenScreenStatus).toBe('not_screened');
+  });
+
+  test('screened and clean: the same empty list, a DIFFERENT status', async () => {
+    const p = await fetchDetail(withAllergens({
+      allergens: [], allergen_screen_status: 'ingredients', allergen_traces: [],
+    }));
+    expect(p.allergens).toEqual([]);
+    expect(p.allergenScreenStatus).toBe('ingredients');
+    // The two cases are only distinguishable because of this field.
+  });
+
+  test('a declared panel reports its allergens and its basis', async () => {
+    const p = await fetchDetail(withAllergens({
+      allergens: ['dairy', 'wheat'], allergen_screen_status: 'declared', allergen_traces: [],
+    }));
+    expect(p.allergens).toEqual(['dairy', 'wheat']);
+    expect(p.allergenScreenStatus).toBe('declared');
+  });
+
+  test('traces come back separately, never folded into allergens', async () => {
+    const p = await fetchDetail(withAllergens({
+      allergens: ['peanuts'], allergen_screen_status: 'declared',
+      allergen_traces: ['tree nuts'],
+    }));
+    expect(p.allergens).toEqual(['peanuts']);
+    expect(p.allergenTraces).toEqual(['tree nuts']);
+    expect(p.allergens).not.toContain('tree nuts');
+  });
+
+  test('a row predating the columns still answers, defaulting to not_screened', async () => {
+    const p = await fetchDetail(PRODUCT_ROW);   // no allergen_* keys at all
+    expect(p.allergenScreenStatus).toBe('not_screened');
+    expect(p.allergenTraces).toEqual([]);
+  });
+});

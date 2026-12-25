@@ -27,6 +27,9 @@
 // ============================================================
 const { query } = require('../models/db');
 const { tierAlerts, AGENCY_TIERS, PERSONAL_TIERS } = require('../utils/additiveScreen');
+// One vocabulary for allergen names, shared with the screener, the
+// catalogue and allergenOverrideService.
+const { canonicalList } = require('../utils/allergenVocabulary');
 
 /** A person's screening preferences, with safe defaults for a new account. */
 async function settingsFor(userId) {
@@ -89,7 +92,17 @@ async function screenBarcodes(barcodes, settings) {
     [codes],
   );
 
-  const wanted = (settings.allergens || []).map((a) => String(a).trim().toLowerCase());
+  // THE SAME VOCABULARY BUG, IN THE PATH THAT ACTUALLY WARNS PEOPLE.
+  //
+  // This was a plain lowercase string comparison, so the shopper's 'milk'
+  // never met the catalogue's 'dairy' and 'nuts' never met 'tree nuts' -
+  // the add-to-list warning simply did not fire for the two commonest
+  // allergens in the United States. The matching join in
+  // allergenOverrideService had the identical fault; that one was only
+  // bookkeeping, this one is the warning itself.
+  //
+  // Both sides go through the one canonical vocabulary now.
+  const wanted = new Set(canonicalList(settings.allergens || []));
 
   for (const p of products.rows) {
     const mine = findings.rows
@@ -108,8 +121,10 @@ async function screenBarcodes(barcodes, settings) {
         review: f.review,
       }));
 
-    const allergenHits = wanted.length
-      ? (p.allergens || []).filter((a) => wanted.includes(String(a).trim().toLowerCase()))
+    // Report the CATALOGUE's wording, canonicalised, so the chip a shopper
+    // sees matches the label vocabulary rather than whatever they typed.
+    const allergenHits = wanted.size
+      ? canonicalList(p.allergens || []).filter((a) => wanted.has(a))
       : [];
 
     // Only when asked for, and only when there is something to say. USDA
