@@ -27,6 +27,9 @@
 
 const { query } = require('../models/db');
 const { itemMatchKey } = require('./recommendationService');
+// One vocabulary for allergen names, shared with the screener and the
+// catalogue. See the note in _intersectAllergens for the bug it fixes.
+const { canonicalList } = require('../utils/allergenVocabulary');
 
 const NORMALIZE_THRESHOLD = 3;
 
@@ -56,12 +59,30 @@ async function _intersectAllergens({ userId, barcode, name }) {
          FROM family_members fm, unnest(COALESCE(fm.allergens, ARRAY[]::text[])) AS x
         WHERE fm.user_id = $3
      )
-     SELECT DISTINCT pa.a AS allergen
-       FROM prod_a pa
-       JOIN hh ON pa.a = hh.a`,
+     SELECT
+       (SELECT array_agg(a) FROM prod_a) AS product_allergens,
+       (SELECT array_agg(a) FROM hh)     AS household_allergens`,
     [barcode || null, (name || '').trim().toLowerCase(), userId]
   );
-  return result.rows.map((r) => r.allergen);
+
+  // THE INTERSECTION IS DONE HERE, NOT IN SQL, AND THAT IS THE FIX.
+  //
+  // This used to be `JOIN hh ON pa.a = hh.a` - an exact string equality
+  // between two vocabularies that never agreed. Settings offered the
+  // shopper 'milk' and 'nuts'; the catalogue stored 'dairy' and
+  // 'tree nuts'. So the two commonest allergens in the United States
+  // could not match, and a shopper who declared a milk allergy was
+  // warned about nothing at all.
+  //
+  // Canonicalising in JS keeps ONE vocabulary - allergenVocabulary.js -
+  // rather than a second copy transcribed into SQL that would drift from
+  // it again. The query still runs once, so the fast-empty case stays
+  // one round trip.
+  const row = result.rows[0] || {};
+  const product = canonicalList(row.product_allergens || []);
+  if (product.length === 0) return [];
+  const household = new Set(canonicalList(row.household_allergens || []));
+  return product.filter((a) => household.has(a));
 }
 
 // Best-effort. Returns { recorded: [...], transitioned: [...] }.

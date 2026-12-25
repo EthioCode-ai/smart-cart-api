@@ -48,10 +48,85 @@ describe('DORMANT in v1 — no allergen intersection', () => {
   });
 });
 
+describe('the vocabulary mismatch that made milk unmatchable', () => {
+  // THE BUG: the intersection was `JOIN hh ON pa.a = hh.a`, an exact
+  // string equality. Settings offered 'milk' and 'nuts'; the catalogue
+  // stored 'dairy' and 'tree nuts'. So a shopper who declared a milk
+  // allergy was warned about nothing, and the two commonest allergens in
+  // the US were the two that could never match.
+  function intersect(productAllergens, householdAllergens) {
+    query.mockResolvedValueOnce({
+      rows: [{ product_allergens: productAllergens, household_allergens: householdAllergens }],
+    });
+    query.mockResolvedValueOnce({
+      rows: [{ current_state: 'strikethrough', purchase_count: 1, old_state: null }],
+    });
+  }
+
+  test("declared 'milk' now matches a product labelled 'dairy'", async () => {
+    intersect(['dairy'], ['milk']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Whole Milk', barcode: 'B1' },
+    });
+    expect(out.recorded.map((r) => r.allergen)).toEqual(['dairy']);
+  });
+
+  test("declared 'nuts' now matches a product labelled 'tree nuts'", async () => {
+    intersect(['tree nuts'], ['nuts']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Trail Mix', barcode: 'B2' },
+    });
+    expect(out.recorded.map((r) => r.allergen)).toEqual(['tree nuts']);
+  });
+
+  test('Open Food Facts wording on the product side matches too', async () => {
+    intersect(['crustaceans'], ['shellfish']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Shrimp', barcode: 'B3' },
+    });
+    expect(out.recorded.map((r) => r.allergen)).toEqual(['shellfish']);
+  });
+
+  test('peanuts still do NOT match a tree-nut declaration', async () => {
+    // Over-matching is its own failure: these are separate FDA allergens.
+    intersect(['peanuts'], ['tree nuts']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Peanut Butter', barcode: 'B4' },
+    });
+    expect(out.recorded).toEqual([]);
+    expect(query).toHaveBeenCalledTimes(1);   // intersect only, no upsert
+  });
+
+  test("a declared 'sulfites' matches nothing here - it is an additive", async () => {
+    intersect(['dairy'], ['sulfites']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Wine', barcode: 'B5' },
+    });
+    expect(out.recorded).toEqual([]);
+  });
+
+  test('an unscreened product (no allergens recorded) writes nothing', async () => {
+    // null is "we never looked", and must not behave like "none".
+    intersect(null, ['dairy']);
+    const out = await svc.recordPurchaseSignal({
+      userId: 'u1', item: { name: 'Mystery Item', barcode: 'B6' },
+    });
+    expect(out.recorded).toEqual([]);
+  });
+});
+
 describe('3x-IN lifecycle', () => {
-  // helper: 1st mock = intersect returns [allergen]; 2nd = the upsert RETURNING
+  // helper: 1st mock = the intersect query, 2nd = the upsert RETURNING.
+  //
+  // The intersect query now returns the two SETS rather than a
+  // pre-joined list, because the intersection is done in JS against the
+  // canonical vocabulary - see _intersectAllergens. Both sides are given
+  // the same names here so these lifecycle tests stay about the state
+  // machine; the naming mismatch itself is covered separately below.
   function mockCycle(intersect, upsertReturn) {
-    query.mockResolvedValueOnce({ rows: intersect.map((a) => ({ allergen: a })) });
+    query.mockResolvedValueOnce({
+      rows: [{ product_allergens: intersect, household_allergens: intersect }],
+    });
     query.mockResolvedValueOnce({ rows: [upsertReturn] });
   }
 
@@ -94,7 +169,9 @@ describe('3x-IN lifecycle', () => {
 
 describe('multiple allergens on one item', () => {
   test('each allergen upserted independently; transitions reported per-allergen', async () => {
-    query.mockResolvedValueOnce({ rows: [{ allergen: 'dairy' }, { allergen: 'soy' }] });
+    query.mockResolvedValueOnce({
+      rows: [{ product_allergens: ['dairy', 'soy'], household_allergens: ['milk', 'soya'] }],
+    });
     // dairy: flips; soy: still strikethrough
     query.mockResolvedValueOnce({ rows: [{ current_state: 'normalized', purchase_count: 0, old_state: 'strikethrough' }] });
     query.mockResolvedValueOnce({ rows: [{ current_state: 'strikethrough', purchase_count: 1, old_state: null }] });
