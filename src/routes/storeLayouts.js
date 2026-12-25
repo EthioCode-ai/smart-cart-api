@@ -211,7 +211,7 @@ router.post('/:storeId/walk', async (req, res) => {
     const inferred = inferWallsFromStock(stock.rows);
 
     const assembled = await query(
-      'SELECT aisles, sections FROM store_layout WHERE store_id = $1', [storeId],
+      'SELECT aisles, sections, points_of_interest FROM store_layout WHERE store_id = $1', [storeId],
     );
     const observed = new Map(
       (assembled.rows[0]?.aisles || [])
@@ -604,8 +604,28 @@ router.get('/:storeId', async (req, res) => {
     const inferred = inferWallsFromStock(stock.rows);
 
     const assembled = await query(
-      'SELECT aisles, sections FROM store_layout WHERE store_id = $1', [storeId]
+      // points_of_interest IS SELECTED, AND WAS NOT.
+      // placementByLandmark below reads assembled.rows[0].points_of_interest,
+      // which this query never asked for - so it was always undefined and
+      // every landmark placement a contributor made (carts, restrooms, the
+      // bank) was silently dropped on the way to the app. The same omission
+      // was in the other store_layout read above.
+      'SELECT aisles, sections, points_of_interest FROM store_layout WHERE store_id = $1', [storeId]
     );
+    // THE PAIRING THIS STORE ACTUALLY USES.
+    // bayOf() applies the odd-even convention our chains follow, which is a
+    // convention and not a measurement. A contributor who reads the signs and
+    // pairs A2|A3 has told us something we did not know, and re-deriving it
+    // from the numbers would throw that away on the next page load.
+    const recordedBay = new Map(
+      (assembled.rows[0]?.aisles || [])
+        .filter((a) => typeof a.bay === 'string' && a.bay)
+        .map((a) => [a.aisle_number, a.bay]),
+    );
+
+    // Declared here, not further down, because the override merge below
+    // needs it: a const read before its declaration is a ReferenceError at
+    // request time, which loads clean and fails on every call.
     const observedByAisle = new Map(
       (assembled.rows[0]?.aisles || [])
         .filter((a) => a.wallSource === 'observed')
@@ -618,6 +638,12 @@ router.get('/:storeId', async (req, res) => {
     // jsonb. Without this merge a shopper could drag a whole store into shape
     // and the store map would still show the deduced layout, which is most of
     // the way to not having built the feature.
+    // An operator's placement is one decision, not a crowd. The number only
+    // has to beat any plausible contributor count in the client's
+    // "more people placed it wins" comparison; `source` carries the truth.
+    const ADMIN_PRECEDENCE = 1e6;
+    const overrideByZone = new Map();
+
     const placementByAisle = new Map(
       (assembled.rows[0]?.aisles || [])
         .filter((a) => typeof a.x === 'number' && typeof a.y === 'number')
@@ -632,6 +658,81 @@ router.get('/:storeId', async (req, res) => {
           x: l.x, y: l.y, size: l.size ?? null, placedBy: l.placedBy || 0,
         }]),
     );
+
+    // ── WHAT THE OPERATOR PLACED, WHICH OUTRANKS ALL OF IT ──────
+    //
+    // store_layout_overrides existed and NOTHING READ IT. Its own migration
+    // says it is "a separate table so walk re-assembly can't revert admin
+    // placements" - but the only file that ever queried it was the admin
+    // editor itself, so every floor plan an operator drew was saved,
+    // redisplayed to that operator, and never seen by a single shopper. The
+    // editor was a closed loop.
+    //
+    // An override wins outright. That is the whole point of the table: a
+    // member of staff who has corrected a layout should not be outvoted by
+    // the taps that produced the wrong one.
+    //
+    // APPLIED TO EVERY FACE OF THE BAY, which is not a detail. The editor
+    // keys an aisle override by the BAY ("A1|A2") because one drag moves the
+    // whole corridor. The client picks a winner between the two faces by
+    // placedBy - "the face more people placed wins" - so writing the override
+    // onto one face only would let a walked sibling with a higher count beat
+    // it and put the corridor back where the operator moved it from. Both
+    // faces carry identical coordinates, so that comparison cannot matter.
+    const overrides = await query(
+      `SELECT kind, ref, x::float AS x, y::float AS y, orientation,
+              size::float AS size, label_turn, label, hidden
+         FROM store_layout_overrides WHERE store_id = $1`,
+      [storeId],
+    );
+
+    const bayFor = (n) => recordedBay.get(n) || bayOf(n);
+    const hiddenRefs = new Set();
+
+    for (const o of overrides.rows) {
+      if (o.hidden) { hiddenRefs.add(`${o.kind}|${o.ref}`); continue; }
+      if (typeof o.x !== 'number' || typeof o.y !== 'number') continue;
+
+      if (o.kind === 'aisle') {
+        // ref is a bay ("A1|A2") or a single aisle number. Either way, every
+        // face of that corridor gets the same placement.
+        const faces = String(o.ref).includes('|')
+          ? String(o.ref).split('|')
+          : [String(o.ref)];
+        const bay = String(o.ref).includes('|') ? String(o.ref) : bayFor(String(o.ref));
+        const targets = new Set(faces);
+        for (const a of aisles) if (bayFor(a.aisleNumber) === bay) targets.add(a.aisleNumber);
+        for (const face of targets) {
+          placementByAisle.set(face, {
+            x: o.x, y: o.y,
+            orientation: o.orientation || null,
+            size: o.size ?? null,
+            // Not a count of people. An operator placement is one decision
+            // that outranks any number of taps, and `source` says which it
+            // is rather than dressing it up as a crowd.
+            placedBy: ADMIN_PRECEDENCE,
+            source: 'admin',
+          });
+        }
+      } else if (o.kind === 'landmark') {
+        placementByLandmark.set(o.ref, {
+          x: o.x, y: o.y, size: o.size ?? null,
+          placedBy: ADMIN_PRECEDENCE, source: 'admin',
+        });
+      } else if (o.kind === 'zone') {
+        overrideByZone.set(o.ref, {
+          x: o.x, y: o.y,
+          orientation: o.orientation || null,
+          size: o.size ?? null,
+          labelTurn: o.label_turn || null,
+          label: o.label || null,
+          source: 'admin',
+        });
+      }
+      // 'lane' overrides are stored but nothing renders lanes yet; they are
+      // deliberately left alone rather than guessed at.
+    }
+
 
     // AISLES THE CATALOGUE DOES NOT HOLD, BUT A SHOPPER STOOD IN.
     // The list above comes from store_aisles, and a row only lands there once
@@ -663,17 +764,6 @@ router.get('/:storeId', async (req, res) => {
         source: 'shopper',
       });
     }
-
-    // THE PAIRING THIS STORE ACTUALLY USES.
-    // bayOf() applies the odd-even convention our chains follow, which is a
-    // convention and not a measurement. A contributor who reads the signs and
-    // pairs A2|A3 has told us something we did not know, and re-deriving it
-    // from the numbers would throw that away on the next page load.
-    const recordedBay = new Map(
-      (assembled.rows[0]?.aisles || [])
-        .filter((a) => typeof a.bay === 'string' && a.bay)
-        .map((a) => [a.aisle_number, a.bay]),
-    );
 
     const wallFor = (aisleNumber) => {
       const key = String(aisleNumber || '').trim().toUpperCase();
@@ -714,7 +804,7 @@ router.get('/:storeId', async (req, res) => {
       side: e.side ?? null,
       ...(placementByLandmark.get(e.entrance_type) || { x: null, y: null, size: null, placedBy: 0 }),
       verifiedCount: e.verified_count,
-    }));
+    })).filter((e) => !hiddenRefs.has(`landmark|${e.type}`));
 
     successResponse(res, {
       store: {
@@ -730,6 +820,10 @@ router.get('/:storeId', async (req, res) => {
         aisles: sortAisles(aisles.map((a) => a.aisleNumber))
           .map((n) => aisles.find((a) => a.aisleNumber === n))
           .filter(Boolean)
+          // Hidden by an operator: by its own number, or by the bay, since
+          // hiding a corridor hides both of its faces.
+          .filter((a) => !hiddenRefs.has(`aisle|${a.aisleNumber}`)
+            && !hiddenRefs.has(`aisle|${recordedBay.get(a.aisleNumber) || bayOf(a.aisleNumber)}`))
           .map((a) => ({
             ...a,
             ...wallFor(a.aisleNumber),
@@ -783,9 +877,43 @@ router.get('/:storeId', async (req, res) => {
         // `shape` says whether this is a counter running a wall or an area a
         // shopper walks into, so the floor plan does not draw a Deli the size
         // of Produce. It lives with the zone model, not in the app.
+        // An operator's placement replaces the assembled one, and a zone
+        // they marked hidden stops being sent at all - a shop that has no
+        // Deli should not have a Deli drawn on its map because the format
+        // usually does.
         zones: (assembled.rows[0]?.sections || [])
           .filter((x) => x.kind !== 'lane')
-          .map((z) => ({ ...z, shape: shapeForZone(z.zone_key) })),
+          .filter((z) => !hiddenRefs.has(`zone|${z.zone_key}`))
+          .map((z) => {
+            const o = overrideByZone.get(z.zone_key);
+            return {
+              ...z,
+              shape: shapeForZone(z.zone_key),
+              ...(o ? {
+                x: o.x, y: o.y,
+                orientation: o.orientation ?? z.orientation ?? null,
+                size: o.size ?? z.size ?? null,
+                labelTurn: o.labelTurn ?? z.labelTurn ?? null,
+                label: o.label ?? z.label ?? null,
+                source: 'admin',
+              } : {}),
+            };
+          })
+          // A zone the operator placed that the assembly never produced.
+          .concat([...overrideByZone.entries()]
+            .filter(([key]) => !hiddenRefs.has(`zone|${key}`)
+              && !(assembled.rows[0]?.sections || []).some((z) => z.zone_key === key))
+            .map(([key, o]) => ({
+              zone_key: key,
+              kind: 'zone',
+              shape: shapeForZone(key),
+              x: o.x, y: o.y,
+              orientation: o.orientation,
+              size: o.size,
+              labelTurn: o.labelTurn,
+              label: o.label,
+              source: 'admin',
+            }))),
         // Lanes: connectors that cut across the runs. A route can use one to
         // reach the back wall directly instead of going round the perimeter.
         lanes: (assembled.rows[0]?.sections || []).filter((x) => x.kind === 'lane'),
