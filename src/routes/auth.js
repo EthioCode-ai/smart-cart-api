@@ -146,6 +146,28 @@ router.post('/login', async (req, res) => {
 
     const user = result.rows[0];
 
+    // AN ACCOUNT WITH NO PASSWORD IS NOT AN ERROR, IT IS A WRONG ANSWER.
+    //
+    // bcrypt.compare(pw, null) THROWS - "Illegal arguments: string, object" -
+    // so an account created through Google, which has no password_hash,
+    // turned a password attempt into an unhandled throw, a 500 "Failed to
+    // login", and NO login_events row at all, because the throw happens
+    // before the branch that records a failure. Both admin accounts are
+    // Google-only, so the console's own password form returned a 500 with no
+    // trace of why.
+    //
+    // The response stays the generic 401. Saying "this account uses Google"
+    // would confirm the address exists to anyone who asked, which is exactly
+    // what the identical wording below is there to avoid. The distinction is
+    // recorded internally instead, where it can be acted on.
+    if (!user.password_hash) {
+      await recordLoginEvent(req, {
+        event: 'login', outcome: 'failure', userId: user.id,
+        email: user.email, authMethod: 'password', failureReason: 'no_password_set',
+      });
+      return errorResponse(res, 401, 'Invalid email or password');
+    }
+
     // Check password
     const validPassword = await bcrypt.compare(password, user.password_hash);
     if (!validPassword) {
@@ -186,6 +208,17 @@ router.post('/login', async (req, res) => {
     });
   } catch (error) {
     console.error('Login error:', error);
+    // A FAILURE THAT LEAVES NO TRACE IS THE WORST KIND.
+    //
+    // The null-password throw above produced a 500 and not one row, so there
+    // was nothing to look at while diagnosing why an admin could not get in.
+    // An attempt that died is still an attempt. Recorded on a best-effort
+    // basis - recordLoginEvent swallows its own errors - and the response is
+    // unchanged.
+    await recordLoginEvent(req, {
+      event: 'login', outcome: 'failure', userId: null,
+      email: req.body?.email, authMethod: 'password', failureReason: 'server_error',
+    });
     errorResponse(res, 500, 'Failed to login');
   }
 });
@@ -349,6 +382,10 @@ router.post('/google', async (req, res) => {
     });
   } catch (error) {
     console.error('Google auth error:', error);
+    await recordLoginEvent(req, {
+      event: 'google', outcome: 'failure', userId: null,
+      authMethod: 'google', failureReason: 'server_error',
+    });
     errorResponse(res, 500, 'Failed to authenticate with Google');
   }
 });

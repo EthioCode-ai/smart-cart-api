@@ -45,7 +45,32 @@ app.use(helmet());
 app.use(cors({
   origin: process.env.FRONTEND_URL || '*',
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  // EVERY HEADER OUR OWN CLIENTS SEND HAS TO BE LISTED HERE.
+  //
+  // This list took down the admin portal. The sign-in provenance work added
+  // X-Client and X-App-Platform to the portal's requests, and those are not
+  // "simple" headers - so every call began with a CORS preflight, the
+  // browser compared what it wanted to send against this list, found
+  // X-Client missing, and refused to send the request at all. The portal
+  // showed "Failed to fetch" and the API never saw a thing, which is also
+  // why login_events held no record of the failed sign-ins.
+  //
+  // The mobile app never noticed: React Native's fetch does not enforce
+  // CORS. Only the browser-based console broke, and only on the deploy that
+  // added the headers.
+  //
+  // Adding a client header is therefore a TWO-PLACE change. If you add one
+  // to admin/src/api.js or the app's src/services/clientHeaders.js, add it
+  // here in the same commit. src/server.cors.test.js asserts the two agree.
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Client',
+    'X-App-Platform',
+    'X-App-Version',
+    'X-OS-Version',
+    'X-Device-Model',
+  ],
 }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
