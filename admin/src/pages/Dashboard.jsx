@@ -45,6 +45,20 @@ const CHAIN_COLOUR = {
 };
 const OTHER = '#8a94a6';
 const colourFor = (chain) => CHAIN_COLOUR[chain] || OTHER;
+
+// InfoWindow content is raw HTML, and these names and addresses come from
+// Google Places - third-party text we did not write. Interpolating them
+// unescaped would put whatever a place is called straight into the DOM of a
+// console that can promote prices and grant admin. Escaped at the boundary,
+// every time, not trusted because "it is only a shop name".
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 const pretty = (c) => (c || 'other').replace(/_/g, ' ');
 
 let mapsPromise = null;
@@ -66,6 +80,10 @@ function StoreMap({ centre, miles, stores, found }) {
   const box = useRef(null);
   const map = useRef(null);
   const drawn = useRef([]);
+  // ONE InfoWindow, reused. A new one per marker leaves every previously
+  // opened window on the map, so clicking across a market like NWA - 77
+  // stores - would bury the map under its own popups.
+  const info = useRef(null);
   const [state, setState] = useState(MAPS_KEY ? 'loading' : 'nokey');
 
   useEffect(() => {
@@ -93,6 +111,8 @@ function StoreMap({ centre, miles, stores, found }) {
     if (state !== 'ready' || !map.current) return;
     drawn.current.forEach((o) => o.setMap(null));
     drawn.current = [];
+    // The open popup belongs to a marker that is about to stop existing.
+    if (info.current) info.current.close();
 
     const g = window.google.maps;
     map.current.setCenter(centre);
@@ -106,23 +126,73 @@ function StoreMap({ centre, miles, stores, found }) {
       fillColor: '#6aa9ff', fillOpacity: 0.05,
     }));
 
+    if (!info.current) info.current = new g.InfoWindow();
+
     for (const s of stores) {
       const known = s.prices > 0 || s.aisles > 0;
-      drawn.current.push(new g.Marker({
+      const marker = new g.Marker({
         map: map.current,
         position: { lat: s.lat, lng: s.lng },
         title: `${s.name}\n${s.address}\n${s.prices} prices · ${s.aisles} aisles`,
+        // A pointer is the only thing that says "this does something".
+        cursor: 'pointer',
         icon: {
           path: g.SymbolPath.CIRCLE,
           // Size carries how much we know; colour carries the brand. A store
           // we know nothing about must not look like one we have mapped.
-          scale: known ? 7 : 4,
+          scale: known ? 9 : 4,
           fillColor: colourFor(s.chain),
           fillOpacity: known ? 0.95 : 0.35,
           strokeColor: '#0f1115',
           strokeWeight: known ? 1.5 : 0.5,
         },
-      }));
+        // Only the stores we actually hold data on get a letter. Labelling
+        // all 77 in a market would be unreadable, and the ones worth finding
+        // at a glance are the ones there is something to open.
+        label: known ? {
+          text: (s.chain || '?').slice(0, 1).toUpperCase(),
+          color: '#0f1115',
+          fontSize: '10px',
+          fontWeight: '700',
+        } : undefined,
+        zIndex: known ? 3 : 2,
+      });
+
+      // ── The drill-through ──
+      // Identity first, then what we hold, then where to go. The buttons are
+      // wired after the window opens: InfoWindow content is raw HTML, so it
+      // has no React handlers of its own.
+      marker.addListener('click', () => {
+        info.current.setContent(`
+          <div class="iw">
+            <div class="iw-h">${esc(s.name)}</div>
+            <div class="iw-sub">${esc([s.chain, s.store_format].filter(Boolean).join(' · ') || 'Chain not recorded')}</div>
+            <div class="iw-addr">${esc(s.address || 'No address on record')}</div>
+            <div class="iw-stats">
+              <span><b>${s.prices}</b> prices</span>
+              <span><b>${s.aisles}</b> aisles</span>
+            </div>
+            ${known ? '' : '<div class="iw-warn">Nothing mapped or priced here yet.</div>'}
+            <div class="iw-acts">
+              <button type="button" data-go="layout">Floor plan</button>
+              <button type="button" data-go="stores">Open store</button>
+            </div>
+          </div>`);
+        info.current.open({ map: map.current, anchor: marker });
+        // domready fires once the content is in the DOM and is the only
+        // point at which these buttons exist to bind to.
+        g.event.addListenerOnce(info.current, 'domready', () => {
+          document.querySelectorAll('.iw [data-go]').forEach((btn) => {
+            btn.onclick = () => {
+              info.current.close();
+              if (btn.dataset.go === 'layout') go('layout', { store: s.id });
+              else go('stores', { q: s.name });
+            };
+          });
+        });
+      });
+
+      drawn.current.push(marker);
     }
 
     const span = miles / 69;
@@ -133,10 +203,11 @@ function StoreMap({ centre, miles, stores, found }) {
     // Places Google knows about that we do not hold. Hollow, so they can
     // never be mistaken for a store we have data on.
     for (const f of (found || []).filter((x) => !x.known)) {
-      drawn.current.push(new g.Marker({
+      const marker = new g.Marker({
         map: map.current,
         position: { lat: f.lat, lng: f.lng },
         title: `${f.name}\n${f.address || ''}\nFound on Google — not in our catalogue`,
+        cursor: 'pointer',
         icon: {
           path: g.SymbolPath.CIRCLE,
           scale: 5,
@@ -146,7 +217,24 @@ function StoreMap({ centre, miles, stores, found }) {
           strokeWeight: 1.5,
         },
         zIndex: 1,
-      }));
+      });
+
+      // Clickable, but with nothing to drill into - there is no store of
+      // ours behind it yet. Saying that plainly beats a dead marker that
+      // looks identical to the ones that do open.
+      marker.addListener('click', () => {
+        info.current.setContent(`
+          <div class="iw">
+            <div class="iw-h">${esc(f.name)}</div>
+            <div class="iw-sub">Found on Google</div>
+            <div class="iw-addr">${esc(f.address || 'No address returned')}</div>
+            <div class="iw-warn">Not in our catalogue. Import it to start
+              collecting prices and aisles.</div>
+          </div>`);
+        info.current.open({ map: map.current, anchor: marker });
+      });
+
+      drawn.current.push(marker);
     }
   }, [state, centre, miles, stores, found]);
 
@@ -350,6 +438,10 @@ export default function Dashboard() {
             ))}
             {chains.length > 10 && <div className="dim">+{chains.length - 10} more</div>}
             <h5>How much we know</h5>
+            <div className="legend-row">
+              <i style={{ background: 'transparent', border: '1px solid #9aa2b1' }} />
+              <span>Lettered &amp; filled = we hold data · click any store to open it</span>
+            </div>
             <div className="legend-row">
               <i style={{ background: '#e6e8ec', width: 11, height: 11 }} />
               <span>priced or mapped</span>
